@@ -1,30 +1,22 @@
-# HISTORICAL BATCH, kept as flown: 2026-11-28 00:19 / 00:23 UTC, flight version 6e8baf74b1ea, before the
-# sakr-7.param calibration (MOT_THST_EXPO 0.65, no voltage compensation, MOT_THST_HOVER 0.58 at the start).
-# Its logs and tables are results/sweep_tw/ and ~/uavsim_runs/sweep_tw/; the numbers below belong to that
-# version.
-# Do not re-run it under this name: today it would fly the current parameters into the same folders.
-# The sweep with the current parameters is sweep_tw__sakr7.yaml.
-#
 # Thrust-to-weight sweep, arm A: where does the PD law (with feedforward, as in suite_core) stop meeting
-# its requirements as the thrust margin shrinks? The core suite showed it between its 6 theta points:
-#   circle tracking   error 0.168 m at thrust-to-weight 2.00 -> 0.437 m at 1.27, past the 0.25 m limit
-#                     somewhere between 1.46 and 1.27
-#   motor fault       every run stops early at 1.50 and below, none at 1.70 / 1.71
-# This batch flies one mass (1.4 kg, the nominal vehicle) and lowers the available thrust in steps of
-# 2.5 % from 100 % to 70 %: thrust-to-weight 1.71 -> 1.20 in 13 points, 0.043 apart. 1.4 kg at 87.5 %
-# (1.498) and at 75 % (1.284) sit on the suite's 1.6 kg points at 100 % (1.498) and 85 % (1.273): if they
-# fly alike, it is the thrust margin that matters, not the mass as such.
+# its requirements as the thrust margin shrinks? The core suite puts the failures of circle tracking and
+# of the motor fault between its 6 theta points; this batch flies one mass (1.4 kg, the nominal vehicle)
+# and lowers the available thrust in steps of 2.5 % from 100 % to 70 %: thrust-to-weight 1.71 -> 1.20 in
+# 13 points, 0.043 apart. 1.4 kg at 87.5 % (1.498) and at 75 % (1.284) sit on the suite's 1.6 kg points at
+# 100 % (1.498) and 85 % (1.273): if they fly alike, it is the thrust margin that matters, not the mass.
 #
-# The law is told the hover thrust MOT_THST_HOVER = 0.58 of params/sakr3_base.parm at every point (the
-# FC has not learned it by the handover), while 1.4 kg needs 0.585 at 100 % and 0.833 at 70 %. The
-# altitude integrator (i_lim 2 m/s^2) makes up for at most 0.58 * 2 / 9.81 = 0.12, so from about 85 %
-# (need 0.70) the vehicle sags. Arm B (sweep_tw__prior.yaml) flies the same points with the right hover
-# thrust; python analysis/compare.py results/sweep_tw results/sweep_tw__prior separates the two causes:
-# a failure in A only comes from the wrong hover thrust, one in both from the thrust margin itself.
+# The law is told the hover thrust MOT_THST_HOVER = 0.53 of params/sakr3_base.parm at every point (the
+# FC has not learned it by the handover), while 1.4 kg needs 0.566 at 100 % and 0.804 at 70 % (real FC
+# curve MOT_THST_EXPO 0.6 with voltage compensation). The altitude integrator (i_lim 2 m/s^2) makes up
+# for at most 0.53 * 2 / 9.81 = 0.11, so from about 85-87.5 % (need 0.64-0.66) the vehicle sags. Arm B
+# (sweep_tw__prior.yaml) flies the same points with the right hover thrust;
+#   python analysis/compare.py results/sweep_tw results/sweep_tw__prior
+# separates the two causes: a failure in A only comes from the wrong hover thrust, one in both from the
+# thrust margin itself. Results: README, thrust-to-weight sweep.
 #
 # Runs: circle 13 points x 4 seeds (single-run scatter ~0.02 m, so a point mean is known to ~0.01 m,
 # well below the change from one point to the next near the limit); motor fault 13 x 6 seeds (stopped
-# early or not is a yes / no per run, so more runs per point). 130 runs, ~5 min on 20 workers.
+# early or not is a yes / no per run, so more runs per point). 130 runs, ~4 min on 20 workers.
 #   python runner/batch.py scenarios/batches/sweep_tw.yaml
 #   python analysis/replay.py results/sweep_tw
 name: sweep_tw

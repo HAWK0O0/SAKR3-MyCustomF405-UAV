@@ -218,22 +218,28 @@ def test_load_batch_drops_declared_groups_without_runs():
     assert X["order"] == ["flow"] and X["not_flown"] == ["gps"] and X["runs"][0]["state"] == "error"
 
 
-M4_OLD, M4_NEW = SIM / "results/m4_profiles", SIM / "results/m4_profiles__sakr7"
+M4 = SIM / "results/m4_profiles"
 
 
-def test_m4_profiles_against_its_flow_only_rerun():
-    # acceptance on real data (skipped where the batches or their run folders are not on this machine):
-    # the rerun flew the flow group only (--only 'flow__*')
-    if not (M4_OLD / "runs.csv").exists() or not (M4_NEW / "runs.csv").exists():
+def test_m4_profiles_against_a_flow_only_copy():
+    # acceptance on real data (skipped where the batch or its run folders are not on this machine): the
+    # baseline is m4_profiles as flown (groups flow, flow_full_1x, gps), the candidate the same batch as if
+    # flown with --only 'flow__*' (its batch.json still declares all three groups)
+    if not (M4 / "runs.csv").exists():
         print("     (skipped: m4_profiles results not here)")
         return
     import pandas as pd
-    if not Path(pd.read_csv(M4_NEW / "runs.csv").run_dir.iloc[0]).exists():
+    df = pd.read_csv(M4 / "runs.csv")
+    if not Path(df.run_dir.iloc[0]).exists():
         print("     (skipped: run folders not on this machine)")
         return
-    out = C.compare(C.load_batch(M4_OLD), C.load_batch(M4_NEW))
+    d = Path(tempfile.mkdtemp())
+    (d / "batch.json").write_text((M4 / "batch.json").read_text())
+    df[df.group == "flow"].to_csv(d / "runs.csv", index=False)
+    out = C.compare(C.load_batch(M4), C.load_batch(d))
+    k = int(df[df.group == "flow"]["pass"].sum())
     o = out["overall"]["pass"]
-    assert (o["ka"], o["na"], o["kb"], o["nb"]) == (17, 60, 16, 60)
+    assert (o["ka"], o["na"], o["kb"], o["nb"]) == (k, 60, k, 60)
     assert [t["group"] for t in out["tasks"]] == ["flow"]
     assert [(x["group"], x["runs"]) for x in out["only_a"]] == [("flow_full_1x", 60), ("gps", 60)]
     assert out["only_b"] == [] and (out["a"]["compared"], out["b"]["compared"]) == (60, 60)

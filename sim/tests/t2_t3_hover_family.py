@@ -42,7 +42,7 @@ TARGET_ALT = 5.0
 SETTLE_S = 5.0
 HOVER_S = 15.0
 THO_TOL = 0.03
-OUT = "m1_hover_family_sakr7"   # earlier runs (MOT_THST_EXPO 0.65, no voltage compensation): m1_hover_family
+OUT = "m1_hover_family"
 RESULTS = SIM / "results"
 
 VARIANTS = [
@@ -60,7 +60,7 @@ VARIANTS = [
 def fly_hover(v: Variant, instance: int, spec: dict) -> dict:
     tag = f"[{v.name}]"
     log = lambda s: print(f"{tag} {s}", flush=True)  # noqa: E731
-    sitl = SitlInstance(run_name=f"M1s7_hover_{v.name}", instance=instance)
+    sitl = SitlInstance(run_name=f"M1_hover_{v.name}", instance=instance)
     run_dir = sitl.prepare_dir()
     jpath, ppath = write_variant(v, run_dir / "model", spec)
     # SITL's AP_Filesystem strips a leading '/', so the model path must be relative to run_dir

@@ -11,7 +11,7 @@ The deployment state on the real vehicle comes only from a read-back record: a p
 the vehicle after loading (Mission Planner "Save to file", or a MAVLink PARAM_REQUEST_LIST dump), given
 with --readback. Without one the state is "no read-back", whatever the snapshot says.
 
-Usage (WSL, venv active; the SITL runs default to the calibration regression batches):
+Usage (WSL, venv active; the SITL runs default to the first run of each profile in suite_core and m4_profiles):
     python tools/param_status.py [--readback vehicle_readback.param] [--out table.md]
 """
 from __future__ import annotations
@@ -27,8 +27,8 @@ sys.path.insert(0, str(SIM))
 from sakr3 import OUTER_LOOP_PARM, parm_values  # noqa: E402
 
 SNAPSHOT = SIM.parent / "sakr-7.param"
-RUN_A = SIM / "results/suite_core__sakr7"            # profile A (GPS + baro)
-RUN_B = SIM / "results/m4_profiles__sakr7"           # profile B (flow + rangefinder)
+RUN_A = SIM / "results/suite_core"                   # profile A (GPS + baro)
+RUN_B = SIM / "results/m4_profiles"                  # profile B (flow + rangefinder)
 
 ROWS = [   # (group, name, note)
     ("outer loop", "GUID_OPTIONS", "8: SET_ATTITUDE_TARGET.thrust is collective thrust, not a climb rate"),
@@ -81,11 +81,12 @@ def read_param_file(path: Path) -> dict[str, float]:
     return out
 
 
-def first_params(batch_dir: Path) -> tuple[dict[str, float], str]:
-    """First PARM value per name of the batch's first run, and that run's folder."""
+def first_params(batch_dir: Path, sensors: str) -> tuple[dict[str, float], str]:
+    """First PARM value per name of the batch's first run with this sensor profile, and that run's folder."""
     import pandas as pd
     from pymavlink import mavutil
-    rd = Path(pd.read_csv(batch_dir / "runs.csv").run_dir.iloc[0])
+    df = pd.read_csv(batch_dir / "runs.csv")
+    rd = Path(df[df.sensors == sensors].run_dir.iloc[0])
     log = sorted((rd / "logs").glob("*.BIN"))[0]
     m, first = mavutil.mavlink_connection(str(log), dialect="ardupilotmega"), {}
     while (msg := m.recv_match(type="PARM")) is not None:
@@ -126,8 +127,8 @@ def main() -> int:
     ap.add_argument("--out", help="write the table here (markdown) instead of stdout")
     a = ap.parse_args()
     snap = read_param_file(Path(a.snapshot))
-    pa, rda = first_params(Path(a.run_a))
-    pb, rdb = first_params(Path(a.run_b))
+    pa, rda = first_params(Path(a.run_a), "gps")
+    pb, rdb = first_params(Path(a.run_b), "flow")
     rb = read_param_file(Path(a.readback)) if a.readback else None
     lines = [f"Generated {dt.date.today()} by tools/param_status.py. Snapshot: {Path(a.snapshot).name}; "
              f"SITL: first PARM values of {rda} (A) and {rdb} (B); outer-loop needs: params/outer_loop.parm; "
