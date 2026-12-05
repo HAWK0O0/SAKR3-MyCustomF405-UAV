@@ -44,7 +44,10 @@ cd ~/ardupilot && ./waf copter
 | `runner/disturbance.py` | seeded low-frequency gust process (written to `SIM_WIND_*`) and NED pushes (`SIM_SHOVE_*`) |
 | `scenarios/tasks/*.yaml` | the task library: `hover_gust`, `steps`, `circle`, `figure8`, `push`, `motor_fault`, `derate_drop` |
 | `analysis/scorecard.py` | scorecard of a law on a suite (pass rate per task and theta point, headline metric), and laws side by side |
-| `analysis/replay.py`, `analysis/replay_viewer.html` | replay viewer: exports finished runs (`results/<batch>/replay/`) for a self-contained HTML page with a 3D view, timeline and plots |
+| `tools/live_server.py`, `runner/fly_live.py` | live view: fly one scenario and watch it in the replay viewer while it is flown; afterwards the page is that flight's replay |
+| `analysis/replay.py`, `analysis/replay_viewer.html`, `analysis/overview.html` | replay viewer and batch overview: exports finished runs (`results/<batch>/replay/`) for two self-contained HTML pages, the overview of a batch (tasks × θ, why runs did not pass) and the replay of one run (3D view, timeline, plots) |
+| `analysis/compare.py`, `analysis/compare.html` | baseline vs candidate: two batches of the same suite compared task by task (pass rate, stopped early, main metric and each requirement, with 95 % intervals against the scatter of single runs) as one self-contained page, `results/compare/<a>__vs__<b>/` |
+| `analysis/labels.py` | display names in Chinese and English: metric keys, tasks, events, trip reasons and the verdict as text a reader understands without knowing the code; the raw key stays next to each text |
 | `params/sensors_gps.parm` | sensor profile A (GPS + baro): SITL noise settings, estimates until M5 |
 | `params/sensors_flow.parm` | sensor profile B (optical flow + rangefinder, no GPS; MTF-01P): sensors, EKF3 sources, estimates until M5 |
 | `scenarios/defaults.yaml` | every scenario key with its default and meaning |
@@ -130,7 +133,11 @@ gets the same prior. Which of the two RuleForge laws should see is a research de
 - the `.BIN` log.
 
 A **batch** (`scenarios/batches/*.yaml`) names a base scenario and groups. Each group has `set`
-overrides, a `sweep` (Cartesian product; lists or `{range: [a, b]}`) and `repeats`.
+overrides, a `sweep` (Cartesian product; lists or `{range: [a, b]}`) and `repeats`. `points` lists
+settings that go together, each combined with every sweep combination, for a value that depends on the
+point (`[{vehicle.derate: 0.85, controller.hover_thrust: 0.685}, ...]`). A key may not be in both. The
+run id carries the point's keys (`circle__d0.85_ht0.685_s1`); batches without `points` expand exactly
+as before (`tests/test_unit_sweep.py` checks the run ids of the batches flown so far).
 
 `runner/batch.py` flies the runs on N parallel SITL instances, one process per instance, longest run
 first. It writes `results/<batch>/runs.csv` (one row per run), `summary.csv`/`summary.md` (one row per
@@ -310,31 +317,203 @@ The same suite without feedforward (`results/suite_core__pd_noff/`) differs only
 circle / figure 8 pass 83 % → 0 %, traj RMS 0.23 → 1.4–1.5 m; every other task is unchanged within its
 3-seed spread. 3 seeds per point screen a law; a statistical comparison needs ~60 (T5).
 
-## Replay viewer
+### Thrust-to-weight sweep (2026-11-27, `results/sweep_tw/`, `results/sweep_tw__prior/`)
+
+Result, 2 × 130 runs, all landed:
+- **Circle tracking: the drop is entirely the hover thrust the law is told.**
+  - Told the point's own value (arm B), the error is flat from thrust-to-weight 1.71 down to 1.20:
+    0.141–0.147 m, 52/52 pass.
+  - Told 0.58 (arm A), it grows from 0.148 m at 1.71 (where 0.58 is about right) to 0.560 m at 1.20.
+    It passes the 0.25 m limit between 1.455 (0.243) and 1.412 (0.265), about 1.44.
+  - Above ~1.41 the altitude holds (vertical hold RMS 0.04 m) and the error still grows. The law's thrust
+    is `hover_thrust · f / g`, so a prior below the true hover thrust shrinks the delivered horizontal
+    acceleration, feedforward included, by prior / actual. The altitude integrator restores only the
+    vertical part.
+  - Below ~1.41 the integrator limit is reached and the vehicle also sags (0.12 → 0.45 m).
+  - The thrust command never reaches the law's 0.9 ceiling (99th percentile ≤ 0.88).
+- **Motor fault: the same in both arms, so a thrust-margin limit.**
+  - Every run stops early (below the 2 m floor) at thrust-to-weight 1.63 and lower, none at 1.67 and 1.71.
+  - At 1.67 the vehicle never recovers within the window; there, and in every run that stops, the thrust
+    command sits at 0.900, the PD law's `thrust_limits` ceiling, not the motors' 1.0. Whether the law's
+    ceiling or the airframe sets the 1.63–1.67 threshold is not separated yet.
+  - Even at 1.71 the task fails its requirements: 1.49 m deviation against 0.5 m, 12.8 s recovery against 8 s.
+- **Thrust margin, not mass, as the suite suggested.** At thrust-to-weight 1.498, 1.4 kg at 87.5 % gives
+  a circle error of 0.221 m against 0.223 m for the suite's 1.6 kg at full thrust. The motor-fault
+  threshold sits between the suite's points as well.
+- **One caution on the comparison page.** It calls the motor fault "better" in arm B: the maximum
+  deviation of the 12 runs that flew to the end is 2.5 cm lower (1.656 → 1.631 m, σ 0.008 m). That is
+  statistically clear but practically nothing; the stop threshold is identical.
+
+Design:
+
+The suite's robustness curves (below) put the failures between its θ points: circle tracking passes
+the 0.25 m limit between thrust-to-weight 1.46 and 1.27; the motor fault stops every run early at 1.50
+and below, none at 1.70. Two causes are mixed there:
+- less thrust to spare;
+- the hover thrust the law is told. It is always 0.58 (`fc`, see above), while 1.4 kg needs 0.585 at
+  full thrust and 0.833 at 70 %. The altitude integrator (`i_lim` 2 m/s²) makes up for at most
+  0.58 · 2 / 9.81 ≈ 0.12, so from a need of ~0.70 the vehicle sags.
+
+The suite already shows the sag: at 1.6 kg + 15 % (need 0.79), vertical hold RMS is 0.31 m against
+0.06 m elsewhere, while the thrust command's 99th percentile stays at 0.84–0.89, below the 0.95 limit.
+
+Two batches on the same 13 points separate the causes:
+
+| Batch | The law is told | Runs |
+|---|---|---|
+| `sweep_tw.yaml` (arm A) | `MOT_THST_HOVER` as now | circle 13 × 4 seeds, motor fault 13 × 6 seeds: 130, ~5 min on 20 workers |
+| `sweep_tw__prior.yaml` (arm B) | the hover thrust of the point, `predicted_hover_throttle(1.4 kg, 12.24 V, MOT_SPIN_MAX)`, which matched the measured value within 0.001 in T2/T3 | the same 130 |
+
+- **The grid.** All points are at 1.4 kg; the available thrust goes from 100 % to 70 % in 2.5 % steps
+  (thrust-to-weight 1.71 → 1.20, 0.043 apart). 87.5 % and 75 % land on the suite's 1.6 kg points at
+  100 % and 85 % (1.498 / 1.498, 1.284 / 1.273), a check that the thrust margin, not the mass, matters.
+- **Seeds.** Circle uses 4 (single-run scatter ~0.02 m, so a point mean to ~0.01 m). The motor fault
+  uses 6, because stopped early or not is a yes / no per run.
+- **Reading the result.** `python analysis/compare.py results/sweep_tw results/sweep_tw__prior` gives
+  both curves on one plot per task. A failure only in A comes from the wrong hover thrust; a failure in
+  both comes from the thrust margin. Near 70 % that margin is the law's own ceiling (`thrust_limits`
+  0.9: 8 % above hover).
+- **Smoke check, 1 run per arm at 70 % thrust** (2026-11-27, `~/uavsim_runs/smoke_tw_{fc,prior}/`):
+  both flew to the end and landed. Circle error was 0.527 m when the law was told 0.60, and 0.152 m
+  when told 0.833.
+- **Code version.** The sweep runs fly with a newer flight version than `suite_core`:
+  `client/outer_loop.py` and `client/supervisor.py` changed in 2fdb88f, and the checkout's CRLF line
+  endings change every file's hash. Comparing the sweep with the suite's points therefore crosses a
+  code change; the two arms share one.
+
+## Batch overview and replay viewer
 
 The platform runs headless, so flights are looked at afterwards. `python analysis/replay.py results/<batch>`
 exports every run of a batch (8 s for 126 runs, ~250 KB each) into `results/<batch>/replay/`.
-`--run <run_dir>` adds single runs to `results/replay/`. Open `index.html` there by double-click: it is
-one self-contained page, no internet, no server. It shows exactly the data the metrics were computed from.
+`--run <run_dir>` adds single runs to `results/replay/`. Open `overview.html` there by double-click (or
+`index.html` for the runs): self-contained pages, no internet, no server. They show exactly the data the
+metrics were computed from.
 
-- **3D view.** Shows the true path, the reference (dashed) and the EKF estimate, and the vehicle at its
-  true attitude (X frame, front rotors filled, drawn ×1/×2/×4). Also a drop line to the floor, the wind at
-  the vehicle (gusts included) and an arrow during a push. Views: 3D / top / from south / from east /
-  follow; drag rotates, shift-drag pans, the wheel zooms.
+**Batch overview** (`overview.html`), the entry point:
+- **One sentence and a few counts**: how many runs passed, flew to the end without meeting the requirements,
+  stopped early, failed; landings not confirmed; how many tasks passed every run at every θ point; the law
+  in words. With fewer than 20 runs per cell it says that pass counts only screen (T5: ~60 per cell to
+  compare two laws).
+- **Tasks × θ matrix.** Each cell shows every run as a mark (✓ passed, ✗ not met, ! stopped early, ? failed),
+  and on a line the task's main metric of each run flown to the end against the required limit (the batch
+  file's `headline`, else the task's first pass bound; tick at two thirds of the line, hollow dot = off
+  scale, one scale per row). Below: pass count and the mean of those runs; runs that stopped early are not
+  in the mean (as in `scorecard.py`). Pass counts are not turned into a colour scale: with 3 runs per cell
+  a shade would suggest differences the data cannot show. Row and column totals; hover lists the runs.
+- **Click a cell, a row, a column or the total** to list its runs below, with **why they did not pass**:
+  a run that stopped early counts its stop reason (altitude below the floor, fence, tilt, law fault, link,
+  takeover), a run flown to the end each pass rule it missed. Click a cause to list only those runs. Each
+  run has its result sentence and a link to its replay; tick two to overlay them. The URL keeps the
+  selection.
+- Groups of one task in a batch (e.g. `m4_profiles`) are named by what differs between them (sensors,
+  wind, law, sim speed), from `labels.group_titles`.
+- **Robustness curves**, one per task (shown when the batch has at least three θ points): the main metric
+  against the rated thrust-to-weight ratio, `derate × T_max / (mass × g)` with T_max from
+  `airframes/sakr3_spec.yaml` (`analysis/family.py`). The axis runs from the most thrust to
+  spare on the left to the least on the right, so harder is further right, as in the matrix. Each θ point
+  is drawn as the mean of the runs flown to the end, with one marker shape per thrust level, plus the
+  single runs as small dots and the limit as a dashed line. Runs that stopped early are a red "!" with
+  their count above the plot and are not in the mean. Below each chart, two sentences: how much the
+  metric grows from the highest to the lowest ratio, and the worst θ point against the limit. The core
+  suite has two near-equal pairs (1.4 kg at full thrust 1.71 / 1.2 kg at 85 % 1.70; 1.6 kg full 1.50 /
+  1.4 kg 85 % 1.46). When a pair lands together, the thrust margin is what matters, not mass or derate
+  as such. With 3 runs per point a curve shows the trend only; where a law starts to fail needs a denser
+  sweep.
+
+**Replay viewer** (`index.html`), one run:
+
+- **3D view.** A rendered scene (WebGL, three.js r159 in `analysis/three.min.js`, copied next to the page
+  by the export, so it still opens offline by double-click): a checker floor of 1 m squares, a model of
+  the vehicle at its true attitude with its shadow (X frame; battery, nose and front rotor discs in the
+  run's colour; drawn ×1/×2/×4), the true path, the reference (dashed) and the EKF estimate as tubes in the
+  colours of the plots. Also a drop line to the floor, the wind at the vehicle (gusts included) and an
+  arrow during a push. Views: 3D / top / from south / from east / follow; drag rotates, shift-drag pans,
+  the wheel zooms. "Dark scene" switches between the dark scene and a light one for figures.
 - **Timeline.** Play at 0.25–4×, slider, ←/→ step, space to play/pause. "Whole flight" adds takeoff and
   landing (truth from the `.BIN`, FC modes marked).
 - **Plots** on one time axis, one quantity each: east, north, up (true, reference, EKF), error to the
   reference horizontal and vertical (with the settling band), EKF − true, tilt (true, commanded), thrust
   command. Every plot has a hover readout and click-to-seek. Steps, events, mode changes and the trip are
   vertical lines.
-- **Info panel.** The three verdicts, θ, sensors, wind, law and its arguments, the bounds not met, the
-  events (click to jump), and the key metrics against their pass bounds.
+- **Info panel.** Reads top-down, in words (no internal keys): the task and what it does, written from the
+  scenario's values; the result in one sentence ("8.0 s motor 1 output drops to 80 % → 9.7 s altitude
+  1.96 m, below the 2 m floor; the outer loop stopped"); the three verdicts; each pass bound as a meter of
+  value against limit; the conditions (vehicle, sensors, wind, law); the events (click to jump). All
+  metrics are one click below, grouped, under display names. A value that does not exist says why: "not
+  recovered" (it never happened) is kept apart from "not evaluated" (the flight ended first).
+- **Display names** come from `analysis/labels.py`, the one place that maps keys to text (`seg1_overshoot_pct`
+  → "step 1 (1 m up) · Overshoot", `SIM_ENGINE_MUL=0.8, SIM_ENGINE_FAIL=1` → "motor 1 output drops to
+  80 %"). The page is in Chinese or English (switch top right, Chinese by default). The raw field name of
+  everything shown is in its tooltip and behind "show raw field names", so it can be found in `runs.csv`.
+  A new metric needs one `Spec` line there; until then it is listed under "Other" with its key. Scenario
+  files carry no display names: a new key would change the scenario hash and `--resume` would fly again.
 - **Run picker and comparison.** Filter by task and θ; "compare with" overlays a second run of the batch
   (its true path and a ghost vehicle in aqua, its true series in the plots). The URL keeps the selection
-  (`index.html#run=<id>&cmp=<id>`).
+  (`index.html#run=<id>&cmp=<id>`); `cmp=<batch>/<id>` overlays a run of another batch exported next to
+  this one (`results/<batch>/replay/`), which is how the comparison page opens a pair.
+
+**Live view** (`tools/live_server.py`, `runner/fly_live.py`): the same page while a flight is flown.
+
+```
+python tools/live_server.py                        # once, its own terminal; open http://localhost:8770 (also from Windows)
+python runner/fly_live.py scenarios/tasks/push.yaml   # any scenario; --seed / --speedup as for run.py
+python runner/fly_live.py scenarios/tasks/push.yaml --setup-speedup 10   # boot, takeoff and landing at 10x
+```
+
+- The page follows the flight from boot to landing: the vehicle and its path at the FC's EKF estimate
+  (orange; the truth exists only in the `.BIN` log, after the flight), the planned reference from the
+  handover on, pushes and wind, the events as they are applied, plots of the estimate against the reference,
+  tilt and thrust. The 3D camera frames the flight by itself until it is moved; the slider looks back,
+  "● live" returns to the newest sample. A page opened during a flight first gets the flight so far.
+- The FC needs about 40 s of its own time before it arms (sensor calibration, GPS, EKF; the same on the
+  real vehicle), and the page has nothing to draw until the EKF has a position. `--setup-speedup 10` runs
+  boot, takeoff and landing at 10x and leaves the outer loop at the scenario's speedup (push: 38 s of wall
+  time instead of 98 s). It sets `run.setup_speedup`, as a scenario file can.
+- After the landing the run is analysed and exported as usual, and the page turns into the replay of
+  this flight (truth, verdict, requirements, all metrics). The next flight takes the page over again.
+- The flight itself is not touched: `fly_live.py` calls `run_scenario()` and only looks on (a receive hook
+  on the client's link, the handover point, the loop time of each step; nothing is requested from or sent
+  to the FC). No file of the flight version changes, so batch runs stay reusable with `--resume`. Runs go
+  to `~/uavsim_runs/live/`, apart from batch results. Samples travel as UDP datagrams on this computer
+  (port 14650) and reach the page as server-sent events; with no server running they go nowhere.
+
+**Comparison** (`python analysis/compare.py results/<baseline> results/<candidate>` →
+`results/compare/<baseline>__vs__<candidate>/index.html`), two batches of the same suite, e.g. a law
+against the reference law:
+- **One sentence**: how many tasks got clearly worse, better, differ by less than the scatter of single
+  runs, are the same, or cannot be told apart, which ones got worse, and the overall pass rate with its
+  interval. Below it what differs between the batches in words (the law, sensors, wind, sim speed; raw
+  scenario keys one click away), and a note if the flight code or firmware differs too.
+- **A row per task**: pass count and stopped-early count baseline → candidate (difference in percentage
+  points, Newcombe 95 % interval), the main metric's means, and an interval plot of candidate − baseline
+  in units of σ, the baseline's single-run scatter at one θ point (±4σ shown, grey band ±1σ). Verdict per
+  metric: *same* if the whole interval is inside ±σ (the T5 rule), *better* / *worse* if it excludes 0
+  and the difference exceeds σ, *slightly* if it excludes 0 within σ, else *can't tell*. All metrics with
+  a limit are errors (lower is better). Metrics use the runs flown to the end, θ points weighted equally,
+  each side's scatter pooled within θ points (Welch t interval). Runs are unpaired: a seed does not
+  reproduce a flight.
+- **A task's verdict** uses only the three numbers fixed in advance (pass rate, stopped early, main metric):
+  every further requirement compared is another ~5 % chance of a "worse" by luck, and a requirement that
+  really got worse lowers the pass rate too. With no true difference a metric still comes out better or
+  worse about once in 15 (`tests/test_unit_compare.py`, 400 simulated comparisons of the core suite's
+  design), so a lone "slightly worse" needs more runs to confirm.
+- **Click a task** for every requirement (missed counts, means, interval, verdict) and every θ point (each
+  run a mark linking to its replay in its own batch, the main metric of both sides on one scale, and
+  "overlay (same conditions)" links that open the baseline run with the candidate run of the same θ point
+  and seed on top).
+- The task detail also has the **robustness curve of both batches** on one plot: baseline blue,
+  candidate aqua (as the overlay in the replay), each line labelled at its end. Two lines that move apart
+  further right mean the difference grows as the thrust margin shrinks; parallel lines mean it does not.
+- With 3 seeds per θ point (18 runs per task and side) only large differences are found; the tooltip of
+  each interval gives the smallest difference these runs could detect.
+
+`suite_core` (PD with feedforward) vs `suite_core__pd_noff` (without): circle and figure-8 tracking clearly
+worse without feedforward (tracking error 0.23 → 1.5 m, passes 15/18 → 0/18), push recovery slightly worse
+(+2 mm, within one σ), hover, steps and the thrust-loss task the same, the motor fault cannot be told apart.
 
 Colours keep one meaning everywhere: blue true state, grey dashed reference / command, orange EKF, aqua
-comparison. The palette is validated for colour-vision deficiency, and the legend always labels it.
+comparison. Run results, in both pages, always with a glyph and a label: green passed, orange requirement
+not met, red stopped early. The palette is validated for colour-vision deficiency, and the legend always labels it.
 Frame: east / north / up relative to the handover point; time relative to the start of the outer loop.
 Light mode only.
 
@@ -389,12 +568,19 @@ python tests/t5_repeatability.py              # T5: 365 runs, ~15 min on 20 work
 python tests/t1b_flow_hover.py --instance 0   # T1-B, ~2 min
 python tests/t4b_profiles.py                  # T4-B: 180 runs, ~12 min on 20 workers (--from-data: re-analyse)
 python tests/test_unit_tasks.py               # no SITL: trajectories, feedforward, gusts, pushes, event metrics
+python tests/test_unit_labels.py              # no SITL: display names (every metric named, both languages, NaN explained)
 python runner/batch.py scenarios/batches/tasks_smoke.yaml               # every task once, ~1 min
 python runner/batch.py scenarios/batches/suite_core.yaml                # core suite, 126 runs, ~5 min
 python runner/batch.py scenarios/batches/suite_core.yaml --set controller.law=mymodule:MyLaw --name suite_core__mylaw
 python analysis/scorecard.py results/suite_core [results/suite_core__mylaw]   # scorecard(s), side by side
-python analysis/replay.py results/suite_core   # replay viewer -> results/suite_core/replay/index.html
+python analysis/replay.py results/suite_core   # overview + replay -> results/suite_core/replay/overview.html
 python analysis/replay.py --run ~/uavsim_runs/adhoc/<run_id>   # single runs -> results/replay/index.html
+python analysis/compare.py results/suite_core results/suite_core__pd_noff   # baseline vs candidate -> results/compare/.../index.html
+python runner/batch.py scenarios/batches/sweep_tw.yaml          # thrust-to-weight sweep, arm A, 130 runs ~5 min
+python runner/batch.py scenarios/batches/sweep_tw__prior.yaml   # arm B: hover thrust set per point
+python analysis/compare.py results/sweep_tw results/sweep_tw__prior
+python tests/test_unit_sweep.py               # no SITL: the sweep design and paired points in batch files
+python tests/test_unit_compare.py             # no SITL: intervals and verdicts of the comparison
 ```
 
 Use instance numbers that don't overlap when several things run at once (`--base-instance` for batches).
