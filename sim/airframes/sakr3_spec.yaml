@@ -9,14 +9,15 @@
 
 frame: x                     # quad X (FRAME_CLASS 1, FRAME_TYPE 1)
 
-base_mass_kg: 1.40           # readme: AUW 1.20-1.60 kg; 1.40 = mid point
+base_mass_kg: 1.40           # reference mass of the drag / power estimates below (old readme AUW 1.20-1.60 kg
+                             # mid point); kept so the family physics is unchanged. Measured AUW: 1.30 kg
 max_total_thrust_n: 23.5     # readme: ~2.40 kg total (~600 g/motor, 3S, 1045), assumed at full pack voltage
 moment_inertia: [0.02, 0.02, 0.04]   # readme estimate, kg*m^2 (payload treated as point mass at CG)
 
 arm_length_m: 0.225          # estimate: 450-class frame (motor-to-motor 450 mm). TBC with collaborator.
                              # SITL's "diagonal_size" is used as the centre-to-motor distance.
 disc_area_m2: 0.203          # 4 x 10 in props
-propExpo: 0.65               # ap_default MOT_THST_EXPO; must equal the real vehicle's value
+propExpo: 0.6                # sakr-7.param MOT_THST_EXPO (the firmware linearizes with the same curve)
 pwmMin: 1000                 # ap_default MOT_PWM_MIN
 pwmMax: 2000                 # ap_default MOT_PWM_MAX
 spin_min: 0.15               # ap_default MOT_SPIN_MIN

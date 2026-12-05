@@ -18,3 +18,6 @@ task:
     - [20.0, 0.0, 0.0, 0.0]
     - [32.0, 2.0, 0.0, 0.0]
     - [44.0, 0.0, 0.0, 0.0]
+
+vehicle:
+  mass_kg: 1.40              # regression case: pinned to the mass it was set up at (the default is now 1.30)

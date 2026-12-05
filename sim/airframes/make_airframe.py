@@ -128,14 +128,26 @@ def spin_max_for_derate(k: float, spec: dict | None = None) -> float:
 RHO_SEA_LEVEL = 1.225
 
 
+def fc_voltage_ratio(resting_v: float, volt_min: float = 9.9, volt_max: float = 12.6) -> float:
+    """The FC's battery_voltage_filt for voltage compensation (Thrust_Linearization::
+    update_lift_max_from_batt_voltage): resting-voltage estimate (BAT.VoltR) clamped to
+    [max(MOT_BAT_VOLT_MIN, 0.6 * MAX), MOT_BAT_VOLT_MAX], over MOT_BAT_VOLT_MAX. Defaults: sakr-7.param."""
+    lo = max(volt_min, 0.6 * volt_max)
+    return min(max(resting_v, lo), volt_max) / volt_max
+
+
 def predicted_hover_throttle(mass: float, voltage: float, mot_spin_max: float | None = None,
-                             spec: dict | None = None, alt_amsl: float | None = None) -> float:
+                             spec: dict | None = None, alt_amsl: float | None = None,
+                             fc_volt_ratio: float | None = None) -> float:
     """Predicted CTUN.ThO in steady hover.
 
-    Assumes MOT_BAT_VOLT_MAX=0 (no voltage compensation). ArduCopter always applies air-density
-    compensation (AP_Motors_Thrust_Linearization::get_compensation_gain): the actuator demand is
-    ThO / density_ratio, density_ratio = rho(alt)/1.225. CTUN.ThO is therefore a sea-level-equivalent
-    thrust demand, i.e. ThO = density_ratio * f(actuator).
+    voltage: battery voltage the motors see (BAT.Volt), sets the model's thrust (vs^2).
+    fc_volt_ratio: None = no voltage compensation (MOT_BAT_VOLT_MAX 0); otherwise the FC's
+    battery_voltage_filt, fc_voltage_ratio(BAT.VoltR). With compensation the thrust demand T is
+    multiplied by 1/lift_max, and apply_thrust_curve_and_volt_scaling turns it into the actuator
+    ratio c/vf with f(c) = lift_max * T: the two lift_max cancel, so ThO = f(vf * c_param).
+    ArduCopter always applies air-density compensation (get_compensation_gain): CTUN.ThO is a
+    sea-level-equivalent thrust demand, ThO = density_ratio * f(...), density_ratio = rho(alt)/1.225.
     """
     spec = spec or load_spec()
     e = spec["propExpo"]
@@ -148,7 +160,8 @@ def predicted_hover_throttle(mass: float, voltage: float, mot_spin_max: float | 
     c_model = thrust_curve_inv(f_need, e)                         # model command (physical range)
     c_param = c_model * (smax - smin) / (smax_p - smin)           # firmware actuator in its own range
     density_ratio = isa_density(alt) / RHO_SEA_LEVEL
-    return density_ratio * thrust_curve(c_param, e)
+    vf = 1.0 if fc_volt_ratio is None else fc_volt_ratio
+    return density_ratio * thrust_curve(vf * c_param, e)
 
 
 @dataclass

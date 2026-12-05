@@ -5,7 +5,7 @@ name: unnamed
 description: ""
 
 vehicle:                     # parameter-family point (theta)
-  mass_kg: 1.40              # take-off mass; max thrust stays fixed (airframes/make_airframe.py)
+  mass_kg: 1.30              # take-off mass (1.30 kg measured, readme); max thrust stays fixed (make_airframe.py)
   derate: 1.0                # available fraction of max thrust, applied as MOT_SPIN_MAX like on the real vehicle
 
 environment:
@@ -55,7 +55,7 @@ task:
 controller:
   law: pd                    # client/laws.py name or "package.module:Class"
   hover_thrust: fc           # hover-thrust prior given to the law: "fc" = MOT_THST_HOVER read at handover
-                             # (starts at 0.58 from sakr3_base.parm and learns slowly, so it carries a
+                             # (starts at 0.53 from sakr3_base.parm and learns slowly, so it carries a
                              # little information about the variant), or a number used for every variant
   args:                      # constructor arguments besides hover_thrust (pd: gains, max_tilt_deg, thrust_limits)
     gains: {ki_xy: 0.2}      # pd: horizontal integrator on. Without it the PD holds 6-9 cm off in still air

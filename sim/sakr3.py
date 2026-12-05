@@ -9,7 +9,9 @@ from client.outer_loop import request_streams
 from sitl_runner import SitlInstance
 
 SIM = Path(__file__).resolve().parent
-BASE_PARM = SIM / "params/sakr3_base.parm"
+FLIGHT_PARM = SIM / "params/sakr7_flight.parm"   # real FC configuration (tools/import_fc_params.py)
+BASE_PARM = SIM / "params/sakr3_base.parm"       # SITL-only differences
+BASE_PARMS = [FLIGHT_PARM, BASE_PARM]
 OUTER_LOOP_PARM = SIM / "params/outer_loop.parm"
 
 
@@ -20,7 +22,8 @@ def sakr3_sitl(run_name: str, variant: Variant, instance: int = 0, extra_parms=(
     jpath, ppath = write_variant(variant, run_dir / "model", spec)
     # SITL's AP_Filesystem strips a leading '/', so the model path must be relative to run_dir
     sitl.model = f"x:{jpath.relative_to(run_dir)}"
-    sitl.extra_defaults = [str(BASE_PARM)] + ([str(ppath)] if ppath else []) + [str(p) for p in extra_parms]
+    sitl.extra_defaults = ([str(p) for p in BASE_PARMS] + ([str(ppath)] if ppath else [])
+                           + [str(p) for p in extra_parms])
     return sitl
 
 

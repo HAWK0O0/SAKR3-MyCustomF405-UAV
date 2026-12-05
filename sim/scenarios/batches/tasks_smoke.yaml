@@ -1,7 +1,7 @@
-# Every task of scenarios/tasks/ once (1.40 kg, profile A, seed 1): does each task type fly and produce
+# Every task of scenarios/tasks/ once (default vehicle, 1.30 kg, profile A, seed 1): does each task type fly and produce
 # its metrics? Quick check after changes to the task library (~2 min on 7 workers).
 name: tasks_smoke
-description: each task in scenarios/tasks/ once, SAKR3 1.40 kg, profile A, seed 1
+description: each task in scenarios/tasks/ once, SAKR3 1.30 kg, profile A, seed 1
 workers: 7
 groups:
   - {label: hover_gust, base: ../tasks/hover_gust.yaml, set: {run.setup_speedup: 10}}

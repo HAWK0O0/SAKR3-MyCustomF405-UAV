@@ -2,9 +2,10 @@
 # the scenario's own params. Real sensor: MicoAir MTF-01P (flow + ToF lidar in one module).
 #
 # Real vehicle vs SITL:
-#   real : FLOW_TYPE 5 / RNGFND1_TYPE 10 (MAVLink, module in mav_apm mode on a 115200 UART; which UART
-#          is still open). AP_OpticalFlow_MAV averages the OPTICAL_FLOW messages received since its last
-#          200 Hz update; the rangefinder is read at 20 Hz by Copter.
+#   real : FLOW_TYPE 5 / RNGFND1_TYPE 10 (MAVLink1, module in mav_apm mode on SERIAL4 = UART4 at 115200,
+#          sakr-7.param). Indoors the real FC uses EKF source set 3 (RC6 switch high), whose sources are
+#          the ones set below as set 1. AP_OpticalFlow_MAV averages the OPTICAL_FLOW messages received
+#          since its last 200 Hz update; the rangefinder is read at 20 Hz by Copter.
 #   SITL : FLOW_TYPE 10 / RNGFND1_TYPE 100 (simulated sensors from the true state). The EKF takes at most
 #          one flow sample per 50 ms either way.
 # Datasheet (retailer listings, no MicoAir datasheet found): 100 Hz output, 42 deg flow FOV, max 7 m/s at
@@ -19,17 +20,19 @@ SIM_GPS1_ENABLE 0
 FLOW_TYPE 10
 SIM_FLOW_ENABLE 1
 SIM_FLOW_RATE 100        # Hz, datasheet output rate
-SIM_FLOW_DELAY 2         # samples (the code uses it as a sample count, not ms): 2 x 10 ms. Estimate
-EK3_FLOW_DELAY 20        # ms, EKF's assumed flow delay, matched to the simulated one
+SIM_FLOW_DELAY 1         # samples (the code uses it as a sample count, not ms): 1 x 10 ms. Estimate, taken
+                         # equal to what the real FC is configured with (below); the logs will tell
+EK3_FLOW_DELAY 10        # ms, sakr-7.param
 SIM_FLOW_RND 0.05        # rad/s, uniform amplitude (SITL default). Estimate: 0.25 m/s at 5 m height
 
 # --- rangefinder (downward)
 RNGFND1_TYPE 100
 RNGFND1_ORIENT 25
-RNGFND1_MIN 0.01         # m. Must stay below the landed reading: EKF3 only takes "Good" samples, and
-                         # without range data on the ground it has no flow ground offset, so no relative
-                         # position and no arming in GUIDED ("Need Position Estimate"). Estimate
-RNGFND1_MAX 8.0          # m, kept under the 10-12 m figure (forum reports say it is optimistic)
+RNGFND1_MIN 0.02         # m, sakr-7.param. Must stay below the landed reading (0.05 +- 0.02 here): EKF3
+                         # only takes "Good" samples, and without range data on the ground it has no flow
+                         # ground offset, so no relative position and no arming in GUIDED ("Need Position
+                         # Estimate")
+RNGFND1_MAX 12.0         # m, sakr-7.param (the module's 12 m rating; forum reports say it is optimistic)
 # SITL's vehicle rests with its body origin on the ground, so a sensor at the origin reads 0 when landed
 # and noise drops it out of range. The module is placed 5 cm above the origin instead (z is down), which
 # gives a 5 cm landed reading, the order of a sensor under the frame.

@@ -10,3 +10,6 @@ task:
   pilot_modes:
     - {t_s: 8.0, mode: BRAKE}
     - {t_s: 14.0, mode: LAND}
+
+vehicle:
+  mass_kg: 1.40              # regression case: pinned to the mass it was set up at (the default is now 1.30)

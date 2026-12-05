@@ -2,9 +2,10 @@
 
 For each variant: generate the SITL frame model, take off to 5 m in GUIDED (ArduCopter's own
 controllers), hover, land; then read CTUN.ThO (hover throttle) and BAT.Volt from the .BIN log
-over a 15 s steady-hover window and compare with the model prediction.
+over a 15 s steady-hover window and compare with the model prediction (with the real FC's voltage
+compensation, MOT_BAT_VOLT_MAX 12.6, from BAT.VoltR).
 
-T2 pass: base 1.40 kg variant hovers steadily and |ThO - predicted| <= 0.03.
+T2 pass: base 1.30 kg variant (measured AUW) hovers steadily and |ThO - predicted| <= 0.03.
 T3 pass: ThO rises monotonically with mass, ThO-vs-mass slope within 10 % of prediction,
          derated variants hover higher than the nominal one and match their prediction,
          body drag identical across masses (SITL's suggested EK3_DRAG_BCOEF / mass constant),
@@ -30,27 +31,28 @@ sys.path.insert(0, str(SIM))
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from airframes.make_airframe import (G, Variant, load_spec,  # noqa: E402
+from airframes.make_airframe import (G, Variant, fc_voltage_ratio, load_spec,  # noqa: E402
                                      predicted_hover_throttle, write_variant)
 from analysis.binlog import read_messages, read_params, window  # noqa: E402
 from client import mav  # noqa: E402
+from sakr3 import BASE_PARMS  # noqa: E402
 from sitl_runner import SitlInstance  # noqa: E402
 
 TARGET_ALT = 5.0
 SETTLE_S = 5.0
 HOVER_S = 15.0
 THO_TOL = 0.03
-BASE_PARM = SIM / "params/sakr3_base.parm"
+OUT = "m1_hover_family_sakr7"   # earlier runs (MOT_THST_EXPO 0.65, no voltage compensation): m1_hover_family
 RESULTS = SIM / "results"
 
 VARIANTS = [
     Variant("m1.20", 1.20),
-    Variant("m1.30", 1.30),
-    Variant("m1.40", 1.40),           # T2 base point
+    Variant("m1.30", 1.30),           # T2 base point: measured AUW (readme, Dec 2026)
+    Variant("m1.40", 1.40),
     Variant("m1.50", 1.50),
     Variant("m1.60", 1.60),
-    Variant("m1.40_d0.90", 1.40, 0.90),
-    Variant("m1.40_d0.85", 1.40, 0.85),
+    Variant("m1.30_d0.90", 1.30, 0.90),
+    Variant("m1.30_d0.85", 1.30, 0.85),
     Variant("m1.55_d0.85", 1.55, 0.85),   # P4-like extrapolation point (low thrust/weight)
 ]
 
@@ -58,12 +60,12 @@ VARIANTS = [
 def fly_hover(v: Variant, instance: int, spec: dict) -> dict:
     tag = f"[{v.name}]"
     log = lambda s: print(f"{tag} {s}", flush=True)  # noqa: E731
-    sitl = SitlInstance(run_name=f"M1_hover_{v.name}", instance=instance)
+    sitl = SitlInstance(run_name=f"M1s7_hover_{v.name}", instance=instance)
     run_dir = sitl.prepare_dir()
     jpath, ppath = write_variant(v, run_dir / "model", spec)
     # SITL's AP_Filesystem strips a leading '/', so the model path must be relative to run_dir
     sitl.model = f"x:{jpath.relative_to(run_dir)}"
-    sitl.extra_defaults = [str(BASE_PARM)] + ([str(ppath)] if ppath else [])
+    sitl.extra_defaults = [str(p) for p in BASE_PARMS] + ([str(ppath)] if ppath else [])
     out = {"variant": v.name, "mass": v.mass, "derate": v.derate, "run_dir": str(run_dir)}
     try:
         sitl.start()
@@ -123,11 +125,16 @@ def fly_hover(v: Variant, instance: int, spec: dict) -> dict:
         out["ThO_mean"] = float(ctun.ThO.mean())
         out["ThO_std"] = float(ctun.ThO.std())
         out["volt_mean"] = float(bat.Volt.mean())
+        out["voltr_mean"] = float(bat.VoltR.mean())
+        out["MOT_BAT_VOLT_MAX"] = params.get("MOT_BAT_VOLT_MAX")
         out["curr_mean"] = float(bat.Curr.mean())
         out["MOT_SPIN_MAX"] = params.get("MOT_SPIN_MAX")
         out["FRAME_TYPE"] = params.get("FRAME_TYPE")
+        vf = (fc_voltage_ratio(out["voltr_mean"], params["MOT_BAT_VOLT_MIN"], params["MOT_BAT_VOLT_MAX"])
+              if params.get("MOT_BAT_VOLT_MAX", 0) > 0 else None)
         out["ThO_pred"] = predicted_hover_throttle(v.mass, out["volt_mean"], out["MOT_SPIN_MAX"],
-                                                   spec, alt_amsl=spec["refAlt"] + TARGET_ALT)
+                                                   spec, alt_amsl=spec["refAlt"] + TARGET_ALT,
+                                                   fc_volt_ratio=vf)
         out["ThO_err"] = out["ThO_mean"] - out["ThO_pred"]
     out["flight_ok"] = (out.get("final_phase") == "done" and out.get("hover_alt_std", 1) < 0.1
                         and out["model_loaded"])
@@ -140,8 +147,8 @@ def fly_hover(v: Variant, instance: int, spec: dict) -> dict:
 def evaluate(df: pd.DataFrame, spec: dict) -> dict:
     checks = {}
     base = df.set_index("variant")
-    checks["T2_base_flight_ok"] = bool(base.loc["m1.40", "flight_ok"])
-    checks["T2_base_ThO_within_tol"] = bool(base.loc["m1.40", "tho_ok"])
+    checks["T2_base_flight_ok"] = bool(base.loc["m1.30", "flight_ok"])
+    checks["T2_base_ThO_within_tol"] = bool(base.loc["m1.30", "tho_ok"])
 
     nom = df[df.derate == 1.0].sort_values("mass")
     checks["T3_ThO_monotonic_in_mass"] = bool(np.all(np.diff(nom.ThO_mean.values) > 0))
@@ -155,7 +162,7 @@ def evaluate(df: pd.DataFrame, spec: dict) -> dict:
     checks["T3_all_ThO_within_tol"] = bool(df.tho_ok.all())
     der = df[df.derate < 1.0]
     checks["T3_derate_raises_ThO"] = bool(all(
-        r.ThO_mean > base.loc["m1.40", "ThO_mean"] for r in der.itertuples() if r.mass == 1.40))
+        r.ThO_mean > base.loc["m1.30", "ThO_mean"] for r in der.itertuples() if r.mass == 1.30))
     checks["T3_derate_param_applied"] = bool(all(
         r.MOT_SPIN_MAX is not None and r.MOT_SPIN_MAX < 0.95 for r in der.itertuples()))
     ratio = (nom.drag_bcoef / nom.mass).values
@@ -178,8 +185,10 @@ def plot(df: pd.DataFrame, spec: dict, path: Path):
     nom = df[df.derate == 1.0].sort_values("mass")
     mm = np.linspace(1.15, 1.65, 50)
     v_ref = float(nom.volt_mean.mean())
+    vf_ref = fc_voltage_ratio(float(nom.voltr_mean.mean()))
     alt = spec["refAlt"] + TARGET_ALT
-    ax.plot(mm, [predicted_hover_throttle(x, v_ref, spec=spec, alt_amsl=alt) for x in mm], "-", color="#888",
+    ax.plot(mm, [predicted_hover_throttle(x, v_ref, spec=spec, alt_amsl=alt, fc_volt_ratio=vf_ref)
+                 for x in mm], "-", color="#888",
             lw=1, label=f"model prediction (full thrust, {v_ref:.2f} V)")
     ax.plot(nom.mass, nom.ThO_mean, "o", color="#2a7ab0", label="SITL, full thrust")
     ax.plot(nom.mass, nom.ThO_pred, "x", color="#2a7ab0", label="prediction at each point's voltage")
@@ -203,10 +212,10 @@ def plot(df: pd.DataFrame, spec: dict, path: Path):
 def main() -> int:
     spec = load_spec()
     if "--from-csv" in sys.argv:   # re-evaluate the last run without flying again
-        df = pd.read_csv(RESULTS / "m1_hover_family.csv")
+        df = pd.read_csv(RESULTS / f"{OUT}.csv")
         checks = evaluate(df, spec)
-        (RESULTS / "m1_hover_family_checks.json").write_text(json.dumps(checks, indent=2))
-        plot(df, spec, RESULTS / "m1_hover_family.png")
+        (RESULTS / f"{OUT}_checks.json").write_text(json.dumps(checks, indent=2))
+        plot(df, spec, RESULTS / f"{OUT}.png")
         print(json.dumps(checks, indent=2))
         return 0 if checks["T2_pass"] and checks["T3_pass"] else 1
     with ThreadPoolExecutor(max_workers=len(VARIANTS)) as ex:
@@ -220,13 +229,13 @@ def main() -> int:
                 print("variant failed:", repr(e), flush=True)
     df = pd.DataFrame(rows)
     RESULTS.mkdir(exist_ok=True)
-    df.to_csv(RESULTS / "m1_hover_family.csv", index=False)
+    df.to_csv(RESULTS / f"{OUT}.csv", index=False)
     if "error" in df and df["error"].notna().any():
         print(df.to_string())
         return 1
     checks = evaluate(df, spec)
-    (RESULTS / "m1_hover_family_checks.json").write_text(json.dumps(checks, indent=2))
-    plot(df, spec, RESULTS / "m1_hover_family.png")
+    (RESULTS / f"{OUT}_checks.json").write_text(json.dumps(checks, indent=2))
+    plot(df, spec, RESULTS / f"{OUT}.png")
     cols = ["variant", "mass", "derate", "MOT_SPIN_MAX", "hover_alt_std", "volt_mean", "curr_mean",
             "ThO_mean", "ThO_pred", "ThO_err", "drag_bcoef", "flight_ok", "tho_ok"]
     print(df[cols].to_string(float_format=lambda x: f"{x:.4f}"))

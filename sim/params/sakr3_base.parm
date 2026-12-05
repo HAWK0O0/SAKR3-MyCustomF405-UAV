@@ -1,13 +1,10 @@
-# SAKR3 firmware-side parameters for SITL (loaded after copter.parm + copter-X.parm).
-# Motor/ESC values must match airframes/sakr3_spec.yaml and, eventually, the real vehicle's
-# parameter export from the collaborator.
-FRAME_CLASS 1
-FRAME_TYPE 1
-MOT_THST_EXPO 0.65
-MOT_SPIN_MIN 0.15
-MOT_SPIN_MAX 0.95
-MOT_PWM_MIN 1000
-MOT_PWM_MAX 2000
-MOT_BAT_VOLT_MAX 0
-MOT_THST_HOVER 0.58
+# SITL-only firmware parameters, loaded after params/sakr7_flight.parm (the real FC configuration:
+# frame, motor range, MOT_THST_EXPO 0.6, voltage compensation 9.9-12.6 V, rate and position control,
+# filters). Only what has to differ from the real vehicle is set here.
+#
+# Hover thrust the FC starts from. The real vehicle has learned 0.381 (sakr-7.param), with its real
+# thrust; the SITL model keeps the estimated 23.5 N maximum thrust until the flight logs give the real
+# curve, so it starts from the model's own value instead: predicted_hover_throttle(1.30 kg) with
+# voltage compensation = 0.53 (airframes/make_airframe.py). MOT_HOVER_LEARN 2 then refines it in flight.
+MOT_THST_HOVER 0.53
 BATT_CAPACITY 4200
