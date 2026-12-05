@@ -6,6 +6,9 @@ ArduCopter SITL running in WSL2, plus Python/pymavlink outer-loop tooling.
 parameter chain calibrated to the real FC (`sakr-7.param`), unless it is marked as an earlier
 measurement. All runs flown before that calibration were deleted on 2026-12-05; numbers from them are
 kept only where they say something the new runs do not, and are marked "before the calibration".
+In that flight version the law was told `MOT_THST_HOVER` (0.53) at handover. Since flight version
+`9a4884329f26` it is told the thrust the FC itself uses just before handover (`fc_out`, see
+"Scenarios"); the batches quoted below have not been re-flown with it yet.
 
 ## Environment (WSL2, `Ubuntu-22.04`)
 
@@ -123,12 +126,20 @@ events), controller (`law` + `args`), supervisor limits, metric settings, pass b
 (`seed`, `speedup`, `setup_speedup`). `task.pilot_modes` lets a pilot on a second link change the FC
 mode at given times (takeover tests).
 
-`controller.hover_thrust` sets what the law is told about the hover thrust. With `fc`, the default,
-it gets `MOT_THST_HOVER` read at handover. In SITL that starts at 0.53 from `sakr3_base.parm` (0.58
-before the sakr-7.param calibration) and barely moves in the 3 s hover before handover (0.530–0.544
-across 1.2–1.6 kg in `suite_core`), so it carries a
-little information about the variant, and more with a longer hover. With a number, every variant
-gets the same prior. Which of the two RuleForge laws should see is a research decision, still open.
+`controller.hover_thrust` sets what the law is told about the hover thrust (`client/laws.py`
+`hover_prior`):
+- `fc_out`, the default: the thrust the FC itself uses in its own hover just before handover,
+  `ATTITUDE_TARGET.thrust` averaged over 1 s of FC time (`mav.fc_thrust`, measured in every run). It
+  is what this vehicle needs now. In the `suite_core` logs the FC's output in that second was steady
+  (sd ≤ 0.0012) and followed the vehicle point: 0.484 at 1.2 kg to 0.763 at 1.6 kg / 85 %; in T4 it
+  was 0.5648 against the 0.5665 the hold needed. Decided on 2026-12-05 after the T4 transient below.
+- `fc`: `MOT_THST_HOVER` read at handover. In SITL that is 0.53 from `sakr3_base.parm` at every
+  vehicle point: the FC does not learn it in the hover before handover (`CTUN.ThH` stays 0.530), so a
+  law told `fc` starts 6 % short at 1.4 kg and more on heavier or derated points.
+- a number: every variant gets the same prior (`suite_core__ht058`, the sweep's arm B per point).
+
+The run manifest's `handover` records all three: `hover_thrust` (what the law got),
+`mot_thst_hover_fc` and `fc_thrust` (mean, sd, n).
 
 `runner/run.py` flies one scenario into `~/uavsim_runs/<batch>/<run_id>/`:
 - `scenario.yaml` and the generated `scenario.parm`;
@@ -377,7 +388,8 @@ Design:
 
 The suite's robustness curves put the failures between its θ points. Two causes are mixed there:
 - less thrust to spare;
-- the hover thrust the law is told. It is always 0.53 (`fc`, see above), while 1.4 kg needs 0.566 at
+- the hover thrust the law is told. In arm A it is always 0.53 (`fc`, set in the batch file since the
+  default became `fc_out`), while 1.4 kg needs 0.566 at
   full thrust and 0.804 at 70 %. The altitude integrator (`i_lim` 2 m/s²) makes up for at most
   0.53 · 2 / 9.81 ≈ 0.11.
 
@@ -385,7 +397,7 @@ Two batches on the same 13 points separate the causes:
 
 | Batch | The law is told | Runs |
 |---|---|---|
-| `sweep_tw.yaml` (arm A) | `MOT_THST_HOVER` as now (0.53) | circle 13 × 4 seeds, motor fault 13 × 6 seeds: 130, ~4 min on 20 workers |
+| `sweep_tw.yaml` (arm A) | `MOT_THST_HOVER` (0.53, `controller.hover_thrust: fc`) | circle 13 × 4 seeds, motor fault 13 × 6 seeds: 130, ~4 min on 20 workers |
 | `sweep_tw__prior.yaml` (arm B) | the hover thrust of the point, `predicted_hover_throttle(1.4 kg, 12.248 V, MOT_SPIN_MAX, voltage ratio of VoltR 12.34)`: 0.566 → 0.804, which matched the measured value within 0.001 in T2/T3 | the same 130 |
 
 - **The grid.** All points are at 1.4 kg; the available thrust goes from 100 % to 70 % in 2.5 % steps
@@ -684,7 +696,8 @@ Platform, open:
   library, its bounds and the θ grid of `suite_core` are proposals. θ is mass and thrust derate so far;
   the frame model also takes inertia, motor slew and drag, and the in-flight θ events cover thrust loss
   and partial motor failure.
-- What the law may know about θ (`controller.hover_thrust`), see above.
+- What else the law may know about θ. The hover thrust is decided (`fc_out`, the FC's own thrust
+  before handover); mass, derate or a learned model are not given to it.
 - Profile B in SITL has flat ground and a uniformly textured floor: no terrain steps, no flow quality
   loss over a plain floor or in the dark. Tasks at lower, more typical indoor heights (1–2 m) would need
   the supervisor's 2 m altitude floor lowered.

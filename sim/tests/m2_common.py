@@ -17,6 +17,7 @@ from airframes.make_airframe import Variant  # noqa: E402
 from analysis.binlog import read_messages, read_params  # noqa: E402
 from client import mav  # noqa: E402
 from client.controller import PDPositionController  # noqa: E402
+from client.laws import hover_prior  # noqa: E402
 from client.outer_loop import OuterLoop, fc_took_over, monitor, step_schedule  # noqa: E402
 from client.supervisor import SafetyLimits, Supervisor  # noqa: E402
 from sakr3 import OUTER_LOOP_PARM, fly_to_hover, sakr3_sitl  # noqa: E402
@@ -36,8 +37,11 @@ def fly_outer_loop(run_name: str, instance: int, steps, duration: float, limits:
         sitl.start()
         m = mav.connect(sitl.connection)
         lpn, yaw0 = fly_to_hover(m, alt, log)
-        hover = mav.get_param(m, "MOT_THST_HOVER")
-        log(f"handover at alt {-lpn.z:.2f} m, MOT_THST_HOVER={hover:.4f}")
+        hover_fc = mav.get_param(m, "MOT_THST_HOVER")
+        fc_out = mav.fc_thrust(m)
+        hover = hover_prior("fc_out", hover_fc, fc_out["mean"])
+        log(f"handover at alt {-lpn.z:.2f} m, FC thrust {fc_out['mean']:.4f} (sd {fc_out['sd']:.4f}, "
+            f"n {fc_out['n']}), MOT_THST_HOVER={hover_fc:.4f}; law told {hover:.4f}")
         law = PDPositionController(hover)
         sup = Supervisor(limits, (lpn.x, lpn.y))
         origin = (lpn.x, lpn.y, lpn.z)
@@ -61,7 +65,7 @@ def fly_outer_loop(run_name: str, instance: int, steps, duration: float, limits:
     msgs = read_messages(bins[-1], ["GUIA", "MODE"])
     params = read_params(bins[-1])
     meta = {"run_dir": str(sitl.run_dir), "t0_ms": res.t0_ms, "trip": res.trip, "trip_t": res.trip_t,
-            "end_reason": res.end_reason, "hover_thrust": hover, "origin": origin, "yaw0": yaw0,
+            "end_reason": res.end_reason, "hover_thrust": hover, "mot_thst_hover_fc": hover_fc, "fc_thrust": fc_out, "origin": origin, "yaw0": yaw0,
             "fallback_mode": loop.fallback_mode, "fc_text": res.text, "fc_takeover": fc_mode,
             "params": {k: params.get(k) for k in PARAMS}}
     return {"rows": pd.DataFrame(res.rows), "echo": pd.DataFrame(res.echo), "after": pd.DataFrame(after),

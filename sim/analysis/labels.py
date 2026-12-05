@@ -323,6 +323,8 @@ def group_attrs(sc: dict) -> dict:
 def prior_text(hover_thrust) -> dict:
     """Where the law's hover thrust comes from. Per group, so a value set per vehicle point (a sweep's
     `points`) reads the same for the whole group; the value of a run is in facts()."""
+    if hover_thrust == "fc_out":
+        return L("悬停推力取自飞控交接前的实际推力", "hover thrust from the FC's actual thrust before handover")
     if hover_thrust == "fc":
         return L("悬停推力取自飞控参数", "hover thrust from the FC parameter")
     return L("悬停推力在场景里设定", "hover thrust set in the scenario")
@@ -727,8 +729,10 @@ def facts(sc: dict, hover_thrust=None, seed=None, speedup=None) -> list[dict]:
     if is_num(hover_thrust):
         # "fc": MOT_THST_HOVER read at handover. The FC has not learned the hover thrust by then (it stays at
         # the parameter file's value at every vehicle point, results/suite_core), so it is not called learned.
-        src = (L("读自飞控参数 MOT_THST_HOVER", "read from the FC parameter MOT_THST_HOVER") if ctl.get("hover_thrust", "fc") == "fc"
-               else L("场景里指定", "set in the scenario"))
+        # "fc_out": the thrust the FC was using in the last second of its own hover (client/laws.py).
+        src = {"fc": L("读自飞控参数 MOT_THST_HOVER", "read from the FC parameter MOT_THST_HOVER"),
+               "fc_out": L("飞控交接前 1 秒的实际推力", "the FC's actual thrust in the second before handover")
+               }.get(ctl.get("hover_thrust", "fc"), L("场景里指定", "set in the scenario"))
         rows.append({"name": L("告诉控制律的悬停推力", "Hover thrust given to the law"), "raw": f"controller.hover_thrust={ctl.get('hover_thrust', 'fc')}",
                      "value": fill(L("{v}（{s}）", "{v} ({s})"), v=f"{hover_thrust:.3f}", s=src)})
     if seed is not None:

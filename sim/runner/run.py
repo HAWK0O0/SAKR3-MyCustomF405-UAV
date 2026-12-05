@@ -49,7 +49,7 @@ from analysis.binlog import read_messages  # noqa: E402
 from analysis.metrics import evaluate_pass, run_metrics  # noqa: E402
 from analysis.truth import attach, truth_frame  # noqa: E402
 from client import mav  # noqa: E402
-from client.laws import make_law  # noqa: E402
+from client.laws import hover_prior, make_law  # noqa: E402
 from client.outer_loop import OuterLoop, fc_took_over, monitor, step_schedule  # noqa: E402
 from client.supervisor import SafetyLimits, Supervisor  # noqa: E402
 from client.trajectory import Trajectory, trajectory_schedule  # noqa: E402
@@ -146,7 +146,7 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
     wall0 = time.monotonic()
     res = loop = m = pilot = tx = None
     after, applied, gust_applied = [], [], []
-    hover = hover_fc = law_info = error = takeover = None
+    hover = hover_fc = fc_out = law_info = error = takeover = None
     origin = yaw0 = None
     try:
         sitl.start()
@@ -154,8 +154,8 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
         tx = mav.TxLog(m)
         lpn, yaw0 = fly_to_hover(m, task["alt_m"], log, task["settle_s"], ekf_origin=ekf_origin)
         hover_fc = mav.get_param(m, "MOT_THST_HOVER")
-        ht = sc["controller"]["hover_thrust"]
-        hover = hover_fc if ht == "fc" else float(ht)
+        fc_out = mav.fc_thrust(m)                      # measured in every run, so all runs hand over alike
+        hover = hover_prior(sc["controller"]["hover_thrust"], hover_fc, fc_out["mean"])
         law, law_info = make_law(sc["controller"], hover)
         origin = (lpn.x, lpn.y, lpn.z)
         sup = Supervisor(SafetyLimits(**sc["safety"]), origin[:2])
@@ -225,6 +225,7 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
         "flight": mf.flight_info(), "host": mf.host_info(),
         "sitl": {"home": sitl.home, "extra_defaults": list(sitl.extra_defaults)},
         "handover": {"origin_ned": origin, "yaw": yaw0, "hover_thrust": hover, "mot_thst_hover_fc": hover_fc,
+                     "fc_thrust": fc_out,
                      "ekf_origin_set": ekf_origin},
         "loop": None if res is None else {"t0_ms": res.t0_ms, "trip": res.trip, "trip_t": res.trip_t,
                                           "fault": res.fault, "end_reason": res.end_reason,
@@ -299,7 +300,8 @@ def _analyze(rd: Path, manifest: dict, rows: pd.DataFrame, after: pd.DataFrame, 
                "seed": manifest["seed"], "speedup": manifest["speedup"],
                "setup_speedup": manifest["setup_speedup"], "sensors": sc["environment"]["sensors"],
                "mass_kg": sc["vehicle"]["mass_kg"], "derate": sc["vehicle"]["derate"],
-               "hover_thrust": handover["hover_thrust"], "wall_s": manifest["wall_s"], "run_dir": str(rd),
+               "hover_thrust": handover["hover_thrust"],
+               "fc_thrust": (handover.get("fc_thrust") or {}).get("mean"), "wall_s": manifest["wall_s"], "run_dir": str(rd),
                "flight_sha": manifest["flight"]["sha256"][:12], "analysis_sha": manifest["analysis"]["sha256"][:12],
                **{k: _num(v) for k, v in metrics.items() if not isinstance(v, list)}}
     (rd / "metrics.json").write_text(json.dumps({"summary": summary, "metrics": metrics}, indent=2, default=str))

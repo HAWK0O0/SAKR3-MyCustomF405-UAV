@@ -2,7 +2,7 @@
 
 A law is any class with `step(state, setpoint, dt) -> Command` (see controller.py). It is built
 with `cls.from_config(hover_thrust, **args)` if it has that classmethod, else `cls(hover_thrust, **args)`;
-hover_thrust is read from the FC (MOT_THST_HOVER) at handover.
+hover_thrust is chosen by hover_prior() from scenario key controller.hover_thrust.
 
 controller.law is a short name from REGISTRY or a "package.module:ClassName" path, so new laws
 (later the RuleForge ones) plug in without changing the runner. The run manifest records the
@@ -31,6 +31,25 @@ def resolve(name: str) -> type:
 def source_sha256(name: str) -> str:
     """SHA-256 of the source file of a law (the manifest's law.source_sha256), without building it."""
     return hashlib.sha256(Path(inspect.getsourcefile(resolve(name))).read_bytes()).hexdigest()
+
+
+PRIORS = ("fc_out", "fc")
+
+
+def hover_prior(setting, mot_thst_hover: float, fc_out: float) -> float:
+    """The hover thrust the law is told (scenario key controller.hover_thrust):
+      "fc_out" (default)  the thrust the FC itself uses in the hover just before handover
+                          (mav.fc_thrust: ATTITUDE_TARGET.thrust averaged over 1 s), i.e. what this
+                          vehicle needs now;
+      "fc"                the parameter MOT_THST_HOVER read at handover. The FC has not learned it by
+                          then, so in SITL it is 0.53 from sakr3_base.parm at every vehicle point;
+      a number            used as is (a fixed prior, or a value set per point in a sweep).
+    """
+    if setting == "fc_out":
+        return fc_out
+    if setting == "fc":
+        return mot_thst_hover
+    return float(setting)
 
 
 def make_law(cfg: dict, hover_thrust: float):

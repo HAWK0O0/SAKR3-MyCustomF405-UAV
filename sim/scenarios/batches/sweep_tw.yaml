@@ -5,7 +5,8 @@
 # 13 points, 0.043 apart. 1.4 kg at 87.5 % (1.498) and at 75 % (1.284) sit on the suite's 1.6 kg points at
 # 100 % (1.498) and 85 % (1.273): if they fly alike, it is the thrust margin that matters, not the mass.
 #
-# The law is told the hover thrust MOT_THST_HOVER = 0.53 of params/sakr3_base.parm at every point (the
+# The law is told the hover thrust MOT_THST_HOVER = 0.53 of params/sakr3_base.parm at every point
+# (controller.hover_thrust: fc, set here because the default is now fc_out, the FC's actual thrust; the
 # FC has not learned it by the handover), while 1.4 kg needs 0.566 at 100 % and 0.804 at 70 % (real FC
 # curve MOT_THST_EXPO 0.6 with voltage compensation). The altitude integrator (i_lim 2 m/s^2) makes up
 # for at most 0.53 * 2 / 9.81 = 0.11, so from about 85-87.5 % (need 0.64-0.66) the vehicle sags. Arm B
@@ -32,6 +33,6 @@ groups:
     headline: ev0_max_dev_m
     sweep: {run.seed: [1, 2, 3, 4, 5, 6]}
 common:
-  set: {run.setup_speedup: 10, vehicle.mass_kg: 1.4}
+  set: {run.setup_speedup: 10, vehicle.mass_kg: 1.4, controller.hover_thrust: fc}
   sweep:
     vehicle.derate: [1.0, 0.975, 0.95, 0.925, 0.9, 0.875, 0.85, 0.825, 0.8, 0.775, 0.75, 0.725, 0.7]

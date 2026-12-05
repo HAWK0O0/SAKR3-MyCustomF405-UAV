@@ -21,12 +21,15 @@ import hashlib
 import itertools
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
 SIM = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SIM))
+from client.laws import PRIORS  # noqa: E402
 DEFAULTS = SIM / "scenarios/defaults.yaml"
 FREE_FORM = {"environment.params", "controller.args", "pass"}
 SHORT = {"run.seed": "s", "run.speedup": "x", "vehicle.mass_kg": "m", "vehicle.derate": "d",
@@ -114,7 +117,8 @@ def validate(sc: dict) -> dict:
     assert run["speedup"] > 0 and int(run["seed"]) >= 0, "run: speedup > 0, seed >= 0"
     assert run["setup_speedup"] is None or run["setup_speedup"] > 0, "run.setup_speedup: null or > 0"
     ht = sc["controller"]["hover_thrust"]
-    assert ht == "fc" or (isinstance(ht, (int, float)) and 0 < ht < 1), "controller.hover_thrust: 'fc' or 0..1"
+    assert ht in PRIORS or (isinstance(ht, (int, float)) and not isinstance(ht, bool) and 0 < ht < 1), \
+        f"controller.hover_thrust: one of {PRIORS} or 0..1"
     assert (SIM / f"params/sensors_{sc['environment']['sensors']}.parm").exists(), \
         f"no params/sensors_{sc['environment']['sensors']}.parm"
     return sc
