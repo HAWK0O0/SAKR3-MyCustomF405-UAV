@@ -3,7 +3,8 @@
     python -m pytest sim/tests/test_unit_compare.py        or        python sim/tests/test_unit_compare.py
 
 What they guard: the intervals are the published ones, a verdict says only what the runs can show (few
-runs -> "can't tell", never "same"), theta points weigh equally, and the page data is valid JSON.
+runs -> "can't tell", never "same"), theta points weigh equally, the page data is valid JSON, and only
+conditions flown in both batches are counted (a task or theta point of one batch only is listed apart).
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import copy
 import json
 import math
 import sys
+import tempfile
 from pathlib import Path
 
 SIM = Path(__file__).resolve().parents[1]
@@ -130,7 +132,7 @@ def test_compare_end_to_end():
     assert t["main"]["n_b_used"] == 8                                # the run that stopped early is left out
     assert [len(p["a"]) for p in t["points"]] == [3, 3, 3]
     assert [round(p["tw"], 2) for p in t["points"]] == [2.0, 1.71, 1.5]    # x axis of the robustness curve
-    assert out["only_b"] == ["push"] and out["only_a"] == []
+    assert [x["group"] for x in out["only_b"]] == ["push"] and out["only_a"] == []
     w = out["differences"]["words"]
     assert [x["key"] for x in w] == ["law"] and "无前馈" in w[0]["b"]["zh"] and "带前馈" in w[0]["a"]["zh"]
     assert [r["key"] for r in out["differences"]["raw"]] == ["controller.args.feedforward"]
@@ -165,6 +167,76 @@ def test_versions_note_names_the_files():
     v = C.versions(fa, fb)
     assert len(v) == 1 and "client/laws.py" in v[0]["zh"] and "sakr3.py" not in v[0]["en"]
     assert C.versions(fa, fa) == []
+
+
+def _cell_runs(group, sc, mass, derate, seeds, v, state="pass"):
+    return [{"id": f"{group}__m{mass}_d{derate:g}_s{s}", "group": group, "mass_kg": mass, "derate": derate, "seed": s,
+             "state": state, "completed": True, "landed": True, "hv": v, "sc": sc, "hp": "traj_rms_m",
+             "rules": {p: {"v": v if p == "traj_rms_m" else 0.1, "ok": state == "pass"} for p in sc["pass"]}}
+            for s in seeds]
+
+
+def test_partial_batch_compares_only_the_common_cells():
+    # baseline: circle at 3 masses (full thrust) + 1.4 kg at 85 % (all failing), and a push task;
+    # candidate: circle at 1.2 / 1.4 kg full thrust only, push declared but not flown (--only)
+    sc = scenario("circle.yaml")
+    A = {"name": "old", "order": ["circle", "push"], "not_flown": [], "info": {"overrides": {}}, "errors": [],
+         "runs": (_cell_runs("circle", sc, 1.2, 1.0, (1, 2, 3), 0.20) + _cell_runs("circle", sc, 1.4, 1.0, (1, 2, 3), 0.21)
+                  + _cell_runs("circle", sc, 1.6, 1.0, (1, 2, 3), 0.24) + _cell_runs("circle", sc, 1.4, 0.85, (1, 2, 3), 0.40, "fail")
+                  + _cell_runs("push", sc, 1.4, 1.0, (1, 2, 3), 0.5, "fail"))}
+    B = {"name": "new", "order": ["circle"], "not_flown": ["push"], "info": {"overrides": {}}, "errors": [],
+         "runs": _cell_runs("circle", sc, 1.2, 1.0, (1, 2), 0.19) + _cell_runs("circle", sc, 1.4, 1.0, (1, 2), 0.20, "fail")}
+    out = C.compare(A, B)
+    t = out["tasks"][0]
+    assert (t["pass"]["ka"], t["pass"]["na"], t["pass"]["kb"], t["pass"]["nb"]) == (6, 6, 2, 4)   # 1.2 / 1.4 kg full only
+    o = out["overall"]["pass"]
+    assert (o["ka"], o["na"], o["kb"], o["nb"]) == (6, 6, 2, 4)                  # push and the extra points left out
+    assert [(p["mass_kg"], p["derate"]) for p in t["points"]] == [(1.2, 1.0), (1.4, 1.0)]
+    assert [(x["mass_kg"], x["derate"], x["runs"], x["pass"]) for x in t["points_only"]["a"]] == [(1.6, 1.0, 3, 3), (1.4, 0.85, 3, 0)]
+    assert t["points_only"]["b"] == []
+    assert out["only_a"] == [{"group": "push", "runs": 3, "pass": 0, "trip": 0}] and out["only_b"] == []
+    assert (out["a"]["compared"], out["a"]["runs"], out["b"]["compared"], out["b"]["runs"]) == (6, 15, 4, 4)
+    assert out["b"]["not_flown"] == ["push"]
+    assert t["main"]["points"] == 2 and t["main"]["n_a_used"] == 6
+
+
+def test_task_without_a_common_theta_point_is_not_compared():
+    sc = scenario("circle.yaml")
+    A = {"name": "a", "order": ["circle"], "info": {"overrides": {}}, "errors": [], "runs": _cell_runs("circle", sc, 1.2, 1.0, (1, 2), 0.2)}
+    B = {"name": "b", "order": ["circle"], "info": {"overrides": {}}, "errors": [], "runs": _cell_runs("circle", sc, 1.6, 1.0, (1, 2), 0.3)}
+    out = C.compare(A, B)
+    assert out["tasks"] == [] and out["unmatched"][0]["group"] == "circle"
+    assert out["overall"]["pass"]["verdict"] == "insufficient" and (out["a"]["compared"], out["b"]["compared"]) == (0, 0)
+
+
+def test_load_batch_drops_declared_groups_without_runs():
+    d = Path(tempfile.mkdtemp())
+    (d / "batch.json").write_text(json.dumps({"name": "part", "groups": [{"label": "flow"}, {"label": "gps"}]}))
+    (d / "runs.csv").write_text("group,run_id,run_dir,vehicle.mass_kg,vehicle.derate,run.seed" + chr(10)
+                                + f"flow,flow__s1,{d / 'missing'},1.4,1.0,1" + chr(10))
+    X = C.load_batch(d)                          # the run's files are missing: it counts as an error run
+    assert X["order"] == ["flow"] and X["not_flown"] == ["gps"] and X["runs"][0]["state"] == "error"
+
+
+M4_OLD, M4_NEW = SIM / "results/m4_profiles", SIM / "results/m4_profiles__sakr7"
+
+
+def test_m4_profiles_against_its_flow_only_rerun():
+    # acceptance on real data (skipped where the batches or their run folders are not on this machine):
+    # the rerun flew the flow group only (--only 'flow__*')
+    if not (M4_OLD / "runs.csv").exists() or not (M4_NEW / "runs.csv").exists():
+        print("     (skipped: m4_profiles results not here)")
+        return
+    import pandas as pd
+    if not Path(pd.read_csv(M4_NEW / "runs.csv").run_dir.iloc[0]).exists():
+        print("     (skipped: run folders not on this machine)")
+        return
+    out = C.compare(C.load_batch(M4_OLD), C.load_batch(M4_NEW))
+    o = out["overall"]["pass"]
+    assert (o["ka"], o["na"], o["kb"], o["nb"]) == (17, 60, 16, 60)
+    assert [t["group"] for t in out["tasks"]] == ["flow"]
+    assert [(x["group"], x["runs"]) for x in out["only_a"]] == [("flow_full_1x", 60), ("gps", 60)]
+    assert out["only_b"] == [] and (out["a"]["compared"], out["b"]["compared"]) == (60, 60)
 
 
 if __name__ == "__main__":

@@ -184,7 +184,10 @@ const TXT = {
        lead_none: "两批没有共同的任务，无法比较。",
        lead_pass: (pa, pb, d, lo, hi) => `总通过率 ${pa} → ${pb}（${d}，95 % 区间 ${lo} … ${hi}）。`,
        diff_h: "两批的区别", diff_none: "两批的场景设置完全相同（只有种子不同）。", diff_tasks: n => `（${n}）`,
-       raw: "原始设置", raw_k: "场景字段", only_a: n => `只在基准里有的任务：${n}`, only_b: n => `只在候选里有的任务：${n}`,
+       raw: "原始设置", raw_k: "场景字段", only_a: n => `只在基准里有、未参与比较的任务：${n}`, only_b: n => `只在候选里有、未参与比较的任务：${n}`,
+       only_item: (g, n, k) => `${g}（${n} 次，通过 ${k}）`, unmatched: n => `两批没有共同机体参数、未参与比较的任务：${n}`,
+       compared: (a, na, b, nb) => `参与比较的飞行：基准 ${a} / ${na} 次，候选 ${b} / ${nb} 次（两批都飞过的任务 × 机体参数）。`,
+       pts_only: (who, list) => `只有${who}飞过、未参与比较的机体参数：${list}`,
        t_pass: "通过", t_trip: "提前中止", t_err: "运行出错", pp: d => `${d} 个百分点`,
        small: (n, p) => `每个任务每边只有约 ${n} 次飞行（${p} 个机体参数 × 每个 ${Math.round(n / Math.max(p, 1))} 次）。结论按任务合并全部机体参数下的飞行；单个格子只用来看方向。差异小于“能看出的最小差异”时，这些飞行看不出来，结论是“无法区分”，不是“没有区别”。`,
        h_tasks: "按任务", c_task: "任务", c_v: "结论", c_pass: "通过（基准 → 候选）", c_trip: "提前中止", c_main: "主指标均值（基准 → 候选）",
@@ -231,7 +234,10 @@ const TXT = {
        lead_none: "The two batches share no task; nothing to compare.",
        lead_pass: (pa, pb, d, lo, hi) => ` Overall pass rate ${pa} → ${pb} (${d}, 95 % interval ${lo} … ${hi}).`,
        diff_h: "What differs", diff_none: "The scenarios are identical (only the seeds differ).", diff_tasks: n => ` (${n})`,
-       raw: "raw settings", raw_k: "scenario key", only_a: n => `Tasks only in the baseline: ${n}`, only_b: n => `Tasks only in the candidate: ${n}`,
+       raw: "raw settings", raw_k: "scenario key", only_a: n => `Tasks only in the baseline, not compared: ${n}`, only_b: n => `Tasks only in the candidate, not compared: ${n}`,
+       only_item: (g, n, k) => `${g} (${n} runs, ${k} passed)`, unmatched: n => `Tasks with no vehicle point flown in both, not compared: ${n}`,
+       compared: (a, na, b, nb) => `Runs compared: baseline ${a} of ${na}, candidate ${b} of ${nb} (tasks × vehicle points flown in both).`,
+       pts_only: (who, list) => `Vehicle points flown only by the ${who}, not compared: ${list}`,
        t_pass: "passed", t_trip: "stopped early", t_err: "failed to run", pp: d => `${d} points`,
        small: (n, p) => `Each task has only about ${n} runs per side (${p} vehicle points × ${Math.round(n / Math.max(p, 1))}). Verdicts pool all vehicle points of a task; single cells show the direction only. A difference below the "smallest detectable difference" cannot be seen in these runs: the verdict is "can't tell", not "no difference".`,
        h_tasks: "By task", c_task: "task", c_v: "verdict", c_pass: "passed (baseline → candidate)", c_trip: "stopped early", c_main: "main metric, mean (baseline → candidate)",
@@ -321,7 +327,9 @@ function summary() {
     <div class="lead">${esc(lead)}</div>
     <div class="diffs"><span class="k" style="grid-column:1/-1;font-weight:600;color:var(--text-primary)">${tx("diff_h")}</span>${diffs}</div>${raw}
     ${D.versions.map(v => `<div class="warn">${esc(tr(v))}</div>`).join("")}
-    ${D.only_a.length ? `<div class="warn">${esc(tx("only_a", D.only_a.join(", ")))}</div>` : ""}${D.only_b.length ? `<div class="warn">${esc(tx("only_b", D.only_b.join(", ")))}</div>` : ""}
+    <div class="note">${esc(tx("compared", D.a.compared, D.a.runs, D.b.compared, D.b.runs))}</div>
+    ${["a", "b"].map(s => D["only_" + s].length ? `<div class="warn">${esc(tx("only_" + s, D["only_" + s].map(x => tx("only_item", x.group, x.runs, x.pass)).join(LANG === "zh" ? "；" : "; ")))}</div>` : "").join("")}
+    ${(D.unmatched || []).length ? `<div class="warn">${esc(tx("unmatched", D.unmatched.map(x => x.group).join(", ")))}</div>` : ""}
     <div class="tiles">
       ${tile(tx("t_pass"), `${p.ka}`, `${p.kb}`, p.na, p.nb, `${pct(p.pa)} → ${pct(p.pb)} · ${chip(p.verdict)}`)}
       ${tile(tx("t_trip"), `${tp.ka}`, `${tp.kb}`, tp.na, tp.nb, `${pct(tp.pa)} → ${pct(tp.pb)} · ${chip(tp.verdict)}`)}
@@ -499,6 +507,7 @@ function detail() {
   }).join("");
   $("#det").innerHTML = `<h2>${esc(tr(t.title))} ${chip(t.verdict)}</h2><div class="desc">${esc(tr(t.summary))}</div>
     ${t.same_bounds ? "" : `<div class="warn">${esc(tx("bounds_differ"))}</div>`}
+    ${["a", "b"].map(s => (t.points_only || {})[s] && t.points_only[s].length ? `<div class="warn">${esc(tx("pts_only", tx(s === "a" ? "base" : "cand"), t.points_only[s].map(p => `${p.mass_kg} kg · ${tx("thrust")} ${+(p.derate * 100).toFixed(1)} % (${p.runs})`).join(", ")))}</div>` : "").join("")}
     <h3>${tx("d_req")}</h3><div class="scroll"><table class="rq"><thead><tr><th>${tx("r_name")}</th><th>${tx("r_bound")}</th><th>${tx("r_missed")}</th><th>${tx("r_mean")}</th>
       <th>${tx("c_diff")}<div class="axis-h"><span>${tx("ax_l")}</span><span>${tx("ax_r")}</span></div></th><th>${tx("c_v")}</th></tr></thead><tbody>${headRow}${rows}</tbody></table></div>
     ${robustHTML(t)}

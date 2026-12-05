@@ -1,7 +1,12 @@
 """Baseline vs candidate: two batches of the same suite compared task by task, as one page.
 
+Only conditions flown in both batches are compared: tasks with runs in both and, within a task, the theta
+points (mass, derate) flown in both. A task or theta point of one batch only (a batch flown with --only,
+a partial sweep) is listed apart with its run count and enters no rate or mean, so both sides of every
+number count runs of the same conditions.
+
 For every task flown in both batches:
-  pass rate      candidate - baseline, 95 % interval (Newcombe's hybrid score interval)
+  pass rate     candidate - baseline, 95 % interval (Newcombe's hybrid score interval)
   stopped early  the same for the share of runs whose outer loop stopped early
   main metric    the task's headline (batch file: group `headline`) and every pass rule, over the runs
                  flown to the end: difference of the means, theta points weighted equally (each theta
@@ -211,8 +216,12 @@ def load_batch(bd: Path) -> dict:
             runs.append({"id": str(row.get("run_id")), "group": g, "mass_kg": float(row["vehicle.mass_kg"]),
                          "derate": float(row["vehicle.derate"]), "seed": row.get("run.seed"), "state": "error",
                          "completed": False, "landed": None, "hv": None, "rules": {}, "sc": None, "hp": heads.get(g)})
-    return {"name": info["name"], "dir": bd, "info": info, "order": [g["label"] for g in info["groups"]],
-            "runs": runs, "errors": errors}
+    flown = {r["group"] for r in runs}
+    declared = [g["label"] for g in info["groups"]]
+    # A batch flown with --only, or stopped early, declares groups it has no runs of: those are not tasks
+    # of this batch, or the comparison would count them (with 0 runs) as common tasks.
+    return {"name": info["name"], "dir": bd, "info": info, "order": [g for g in declared if g in flown],
+            "not_flown": [g for g in declared if g not in flown], "runs": runs, "errors": errors}
 
 
 # ---------------------------------------------------------------- what differs between the batches
@@ -274,23 +283,51 @@ def _run_out(r: dict) -> dict:
     return {"id": r["id"], "seed": r["seed"], "state": r["state"], "hv": r["hv"] if r["completed"] else None}
 
 
+def _theta(r: dict) -> tuple:
+    return (r["mass_kg"], r["derate"])
+
+
+def _cell_count(rs: list[dict]) -> dict:
+    return {"runs": len(rs), "pass": sum(r["state"] == "pass" for r in rs), "trip": sum(r["state"] == "trip" for r in rs)}
+
+
+def _order_out(X: dict, Y: dict) -> list[dict]:
+    """Tasks X has runs of and Y has none: listed apart, with what X flew of them."""
+    return [{"group": g, **_cell_count([r for r in X["runs"] if r["group"] == g])}
+            for g in X["order"] if g not in Y["order"]]
+
+
 def compare(A: dict, B: dict) -> dict:
+    """Only what both batches flew is compared: tasks with runs in both, and within a task the theta
+    points (mass, derate) flown in both. Everything else (a task or a theta point of one batch only) is
+    listed apart with its run count and left out of every rate and mean, so the two sides always count
+    runs of the same conditions."""
     common = [g for g in A["order"] if g in B["order"]]
-    tasks, pairs = [], []
+    tasks, pairs, cells_a, cells_b = [], [], [], []
     first = lambda rs: next((r for r in rs if r["sc"]), None)          # noqa: E731
     titles = labels.group_titles({g: {"name": first(r for r in A["runs"] if r["group"] == g)["sc"]["name"],
                                       "attrs": labels.group_attrs(first(r for r in A["runs"] if r["group"] == g)["sc"])}
                                   for g in common if first(r for r in A["runs"] if r["group"] == g)})
+    unmatched = []
     for g in common:
-        ra = [r for r in A["runs"] if r["group"] == g]
-        rb = [r for r in B["runs"] if r["group"] == g]
+        ga = [r for r in A["runs"] if r["group"] == g]
+        gb = [r for r in B["runs"] if r["group"] == g]
+        both = {_theta(r) for r in ga} & {_theta(r) for r in gb}
+        at = lambda rs, th: [r for r in rs if _theta(r) == th]      # noqa: E731
+        only = {side: [{"mass_kg": th[0], "derate": th[1], **_cell_count(at(rs, th))}
+                       for th in sorted({_theta(r) for r in rs} - both, key=lambda t: (-t[1], t[0]))]
+                for side, rs in (("a", ga), ("b", gb))}
+        ra = [r for r in ga if _theta(r) in both]
+        rb = [r for r in gb if _theta(r) in both]
         fa, fb = first(ra), first(rb)
-        if not fa:
+        if not fa or not fb:                           # no theta point in common (or no usable run)
+            unmatched.append({"group": g, "a": _cell_count(ga), "b": _cell_count(gb)})
             continue
-        sa, sb = fa["sc"], fb["sc"] if fb else None
+        sa, sb = fa["sc"], fb["sc"]
         pairs.append((g, sa, sb))
-        thetas = sorted({(r["mass_kg"], r["derate"]) for r in ra + rb}, key=lambda t: (-t[1], t[0]))
-        at = lambda rs, th: [r for r in rs if (r["mass_kg"], r["derate"]) == th]      # noqa: E731
+        cells_a += ra
+        cells_b += rb
+        thetas = sorted(both, key=lambda t: (-t[1], t[0]))
         head = labels.headline_info(sa, fa["hp"])
         main = mean_diff([(_vals(at(ra, th), lambda r: r["hv"]), _vals(at(rb, th), lambda r: r["hv"])) for th in thetas],
                          _resolution(head["unit"]))
@@ -308,21 +345,22 @@ def compare(A: dict, B: dict) -> dict:
         pas = rate_diff(sum(r["state"] == "pass" for r in ra), len(ra), sum(r["state"] == "pass" for r in rb), len(rb))
         trp = rate_diff(sum(r["state"] == "trip" for r in ra), len(ra), sum(r["state"] == "trip" for r in rb), len(rb),
                         higher_better=False)
-        same_bounds = sb is None or (sa.get("pass") or {}) == (sb.get("pass") or {})
+        same_bounds = (sa.get("pass") or {}) == (sb.get("pass") or {})
         tasks.append({"group": g, "title": titles.get(g, labels.task_title(g)), "summary": labels.summary(sa),
                       "headline": head, "pass": pas, "trip": trp, "main": main, "rules": rules,
-                      "same_bounds": same_bounds,
+                      "same_bounds": same_bounds, "points_only": only,
                       "verdict": task_verdict(pas["verdict"], trp["verdict"], main["verdict"]),
                       "points": [{"mass_kg": th[0], "derate": th[1], "tw": thrust_to_weight(*th), "a": [_run_out(r) for r in sorted(at(ra, th), key=lambda r: r["seed"] or 0)],
                                   "b": [_run_out(r) for r in sorted(at(rb, th), key=lambda r: r["seed"] or 0)]} for th in thetas]})
-    ra = [r for r in A["runs"] if r["group"] in common]
-    rb = [r for r in B["runs"] if r["group"] in common]
+    ra, rb = cells_a, cells_b                          # the runs of the (task, theta point) cells of both
     law = lambda X: next((labels.group_attrs(r["sc"])["law"] for r in X["runs"] if r["sc"]), None)   # noqa: E731
     return {
         "made": time.strftime("%Y-%m-%d %H:%M"), "tmax_n": rated_thrust(),
-        "a": {"name": A["name"], "law": law(A), "runs": len(A["runs"]), "overrides": A["info"].get("overrides") or {}},
-        "b": {"name": B["name"], "law": law(B), "runs": len(B["runs"]), "overrides": B["info"].get("overrides") or {}},
-        "only_a": [g for g in A["order"] if g not in common], "only_b": [g for g in B["order"] if g not in common],
+        "a": {"name": A["name"], "law": law(A), "runs": len(A["runs"]), "compared": len(ra),
+              "not_flown": A.get("not_flown", []), "overrides": A["info"].get("overrides") or {}},
+        "b": {"name": B["name"], "law": law(B), "runs": len(B["runs"]), "compared": len(rb),
+              "not_flown": B.get("not_flown", []), "overrides": B["info"].get("overrides") or {}},
+        "only_a": _order_out(A, B), "only_b": _order_out(B, A), "unmatched": unmatched,
         "differences": differences(pairs), "versions": versions(A["info"], B["info"]),
         "overall": {"pass": rate_diff(sum(r["state"] == "pass" for r in ra), len(ra), sum(r["state"] == "pass" for r in rb), len(rb)),
                     "trip": rate_diff(sum(r["state"] == "trip" for r in ra), len(ra), sum(r["state"] == "trip" for r in rb), len(rb),
@@ -366,6 +404,19 @@ def main() -> int:
     out = Path(a.out) if a.out else RESULTS / "compare" / f"{A['name']}__vs__{B['name']}"
     cmp = compare(A, B)
     page = write(cmp, out, A, B)
+    o = cmp["overall"]["pass"]
+    print(f"compared: baseline {cmp['a']['compared']}/{cmp['a']['runs']} runs, candidate {cmp['b']['compared']}/{cmp['b']['runs']}"
+          f" (common task x theta cells); overall pass {o['ka']}/{o['na']} -> {o['kb']}/{o['nb']}")
+    for side, key in (("baseline", "only_a"), ("candidate", "only_b")):
+        for x in cmp[key]:
+            print(f"  only in the {side}: {x['group']} ({x['runs']} runs, {x['pass']} passed), not compared")
+    for x in cmp["unmatched"]:
+        print(f"  {x['group']}: no theta point flown in both, not compared")
+    for t in cmp["tasks"]:
+        for side, xs in t["points_only"].items():
+            for x in xs:
+                print(f"  {t['group']}: {x['mass_kg']} kg / {x['derate']:g} only in the {'baseline' if side == 'a' else 'candidate'}"
+                      f" ({x['runs']} runs), not compared")
     for t in cmp["tasks"]:
         m = t["main"]
         print(f"{t['group']:14s} {t['verdict']:8s} pass {t['pass']['ka']}/{t['pass']['na']} -> {t['pass']['kb']}/{t['pass']['nb']}"
