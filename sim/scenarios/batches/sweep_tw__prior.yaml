@@ -1,0 +1,49 @@
+# HISTORICAL BATCH, kept as flown: 2026-11-28 00:19 / 00:23 UTC, flight version 6e8baf74b1ea, before the
+# sakr-7.param calibration (MOT_THST_EXPO 0.65, no voltage compensation, MOT_THST_HOVER 0.58 at the start).
+# Its logs and tables are results/sweep_tw__prior/ and ~/uavsim_runs/sweep_tw__prior/; the numbers below
+# belong to that version.
+# Do not re-run it under this name: today it would fly the current parameters into the same folders.
+# The sweep with the current parameters is sweep_tw__prior__sakr7.yaml.
+#
+# Thrust-to-weight sweep, arm B: the same points, runs and seeds as sweep_tw.yaml (arm A; the reasons for
+# the design are there), but the law is told the hover thrust each point actually needs instead of the
+# FC parameter's 0.58. Compare: python analysis/compare.py results/sweep_tw results/sweep_tw__prior
+#
+# The values are airframes/make_airframe.predicted_hover_throttle(1.4 kg, 12.24 V, MOT_SPIN_MAX of the
+# derate): the hover voltage of 1.4 kg in T2/T3 (results/m1_hover_family.csv), where this prediction
+# met the measured hover throttle within 0.001 (also at 90 % and 85 % thrust: 0.648, 0.685).
+# tests/test_unit_sweep.py checks the numbers below against the prediction.
+#
+# Near 70 % thrust the law's own thrust ceiling (PD thrust_limits 0.9) leaves 0.9 / 0.833 = 8 % above
+# hover: what fails there is thrust margin, whatever the law is told.
+#   python runner/batch.py scenarios/batches/sweep_tw__prior.yaml
+#   python analysis/replay.py results/sweep_tw__prior
+name: sweep_tw__prior
+description: thrust-to-weight sweep 1.71 -> 1.20 (1.4 kg, 100 -> 70 % thrust), circle + motor fault, hover thrust set per point
+workers: 20
+groups:
+  - label: circle
+    base: ../tasks/circle.yaml
+    headline: traj_rms_m
+    sweep: {run.seed: [1, 2, 3, 4]}
+    points: &points          # thrust-to-weight in the comments
+      - {vehicle.derate: 1.0, controller.hover_thrust: 0.585}     # 1.712
+      - {vehicle.derate: 0.975, controller.hover_thrust: 0.600}   # 1.669
+      - {vehicle.derate: 0.95, controller.hover_thrust: 0.615}    # 1.626
+      - {vehicle.derate: 0.925, controller.hover_thrust: 0.631}   # 1.583
+      - {vehicle.derate: 0.9, controller.hover_thrust: 0.648}     # 1.540
+      - {vehicle.derate: 0.875, controller.hover_thrust: 0.666}   # 1.498
+      - {vehicle.derate: 0.85, controller.hover_thrust: 0.685}    # 1.455
+      - {vehicle.derate: 0.825, controller.hover_thrust: 0.706}   # 1.412
+      - {vehicle.derate: 0.8, controller.hover_thrust: 0.728}     # 1.369
+      - {vehicle.derate: 0.775, controller.hover_thrust: 0.751}   # 1.327
+      - {vehicle.derate: 0.75, controller.hover_thrust: 0.776}    # 1.284
+      - {vehicle.derate: 0.725, controller.hover_thrust: 0.803}   # 1.241
+      - {vehicle.derate: 0.7, controller.hover_thrust: 0.833}     # 1.198
+  - label: motor_fault
+    base: ../tasks/motor_fault.yaml
+    headline: ev0_max_dev_m
+    sweep: {run.seed: [1, 2, 3, 4, 5, 6]}
+    points: *points
+common:
+  set: {run.setup_speedup: 10, vehicle.mass_kg: 1.4}
