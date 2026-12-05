@@ -8,8 +8,11 @@ default), except inside the free-form maps listed in FREE_FORM.
 A batch file names a base scenario and one or more groups; each group has fixed overrides (`set`),
 a `sweep` (Cartesian product over dotted keys; a value list or {range: [start, stop(, step)]}) and
 `repeats`. A group may name its own `base` (a suite: one group per task), and `common: {set, sweep}`
-applies to every group (a group's own keys win). Every combination becomes a RunSpec with a readable
-run_id. Overrides passed to expand_batch (batch.py --set, e.g. the law under test) apply last.
+applies to every group (a group's own keys win). A group may also list `points`: settings that go
+together ([{vehicle.derate: 0.85, controller.hover_thrust: 0.685}, ...]), each combined with every
+sweep combination (a value that depends on the point, which a Cartesian sweep cannot express). Every
+combination becomes a RunSpec with a readable run_id. Overrides passed to expand_batch (batch.py --set,
+e.g. the law under test) apply last.
 """
 from __future__ import annotations
 
@@ -28,7 +31,7 @@ DEFAULTS = SIM / "scenarios/defaults.yaml"
 FREE_FORM = {"environment.params", "controller.args", "pass"}
 SHORT = {"run.seed": "s", "run.speedup": "x", "vehicle.mass_kg": "m", "vehicle.derate": "d",
          "environment.wind.speed_ms": "w", "environment.wind.dir_deg": "wd",
-         "environment.wind.turbulence_ms": "wt", "controller.law": "law"}
+         "environment.wind.turbulence_ms": "wt", "controller.law": "law", "controller.hover_thrust": "ht"}
 
 
 def _load_yaml(path: Path) -> dict:
@@ -176,8 +179,12 @@ def expand_batch(path: str | Path, overrides: dict | None = None) -> tuple[dict,
             if isinstance(v, dict) and "range" in v:
                 sweep[k] = list(range(*v["range"]))
         keys = list(sweep)
-        for combo in itertools.product(*(sweep[k] for k in keys)):
-            point = dict(zip(keys, combo))
+        points = g.get("points") or [{}]
+        clash = {k for p in points for k in p} & (set(keys) | set(fixed))
+        if clash:
+            raise ValueError(f"group {label!r}: {sorted(clash)} both in points and in set / sweep")
+        for extra, combo in itertools.product(points, itertools.product(*(sweep[k] for k in keys))):
+            point = {**extra, **dict(zip(keys, combo))}
             for rep in range(repeats):
                 sc = copy.deepcopy(gbase)
                 for k, v in {**fixed, **point, **overrides}.items():
