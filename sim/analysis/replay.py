@@ -1,18 +1,22 @@
 """Replay export: finished run directories -> data files for the replay viewer (analysis/replay_viewer.html).
 
-The viewer is one self-contained HTML page (no internet, no server: open it by double-click). It shows a
-run in 3D (true path, reference, EKF estimate, the vehicle at its true attitude, wind, pushes), with a
-timeline and time-series plots, and can overlay a second run. Everything it shows comes from the files
+The viewer is one HTML page with its files next to it (no internet, no server: open it by double-click).
+It shows a run in a rendered 3D scene (WebGL through three.js, copied next to the page: checker floor of
+1 m squares, a model of the vehicle at its true attitude with its shadow, true path, reference, EKF
+estimate, wind, pushes), with a timeline and time-series plots, and can overlay a second run. Everything it shows comes from the files
 the metrics were computed from: rows.csv.gz (outer loop, truth attached), the .BIN (whole-flight truth
 and modes), after.csv.gz, gusts.csv.gz, manifest.json, metrics.json.
 
 Frame: positions relative to the handover point, east / north / up [m]; time relative to the start of
 the outer loop [s] (takeoff is at negative times).
 
+Next to the viewer it writes the batch overview (analysis/overview.html -> <out>/overview.html): every
+task x theta point at a glance, why runs did not pass, and a link from each run to its replay.
+
 Usage (WSL, venv active):
     python sim/analysis/replay.py results/suite_core             # a batch -> results/suite_core/replay/
     python sim/analysis/replay.py --run ~/uavsim_runs/adhoc/<id>  # single runs -> results/replay/
-then open <out>/index.html in a browser.
+then open <out>/overview.html (or index.html for the runs) in a browser.
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ import json
 import math
 import shutil
 import sys
+import time
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -32,11 +37,15 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from pymavlink import mavutil  # noqa: E402
 
+from analysis.family import rated_thrust, thrust_to_weight  # noqa: E402
+from analysis import labels  # noqa: E402
 from analysis.binlog import read_messages  # noqa: E402
 from analysis.truth import truth_frame  # noqa: E402
 from sitl_runner import DEFAULT_HOME  # noqa: E402
 
 VIEWER = SIM / "analysis/replay_viewer.html"
+OVERVIEW = SIM / "analysis/overview.html"
+THREE_JS = SIM / "analysis/three.min.js"              # three.js r159 (MIT), the viewer's only dependency
 RESULTS = SIM / "results"
 TRUTH_HZ = 25.0
 KEY_METRICS = ["iae_m_s", "hold_rms_h_m", "hold_rms_v_m", "traj_rms_m", "traj_max_m", "ev0_max_dev_m",
@@ -56,7 +65,9 @@ def _num(v):
     return None if v is None or (isinstance(v, float) and not math.isfinite(v)) else v
 
 
-def export_run(rd: str | Path, group: str | None = None) -> dict:
+def export_run(rd: str | Path, group: str | None = None, headline: str | None = None) -> dict:
+    """One run -> the viewer's data. headline: the metric pattern the overview shows for the run's task
+    (batch file: group `headline`); default the task's first pass bound, else the IAE."""
     rd = Path(rd)
     man = json.loads((rd / "manifest.json").read_text())
     met = json.loads((rd / "metrics.json").read_text())
@@ -136,37 +147,39 @@ def export_run(rd: str | Path, group: str | None = None) -> dict:
     except (FileNotFoundError, pd.errors.EmptyDataError):
         pass
 
-    # events: steps / trajectory phases, disturbances, pilot modes, the trip
+    # events: steps / trajectory phases, disturbances, pilot modes, the trip. Labels are display text in
+    # both languages (analysis/labels.py); "raw" keeps what was actually set.
     ev = []
     task = sc["task"]
     if task.get("type") == "trajectory":
         tj = task["trajectory"]
         T = tj["cycles"] * tj["period_s"] + tj["ramp_s"]
-        ev += [{"t": tj["start_s"], "kind": "phase", "label": f"{tj['shape']} starts"},
-               {"t": tj["start_s"] + T, "kind": "phase", "label": f"{tj['shape']} ends"}]
+        ev += [{"t": tj["start_s"], "kind": "phase", "label": labels.phase_text(tj["shape"], True)},
+               {"t": tj["start_s"] + T, "kind": "phase", "label": labels.phase_text(tj["shape"], False)}]
     else:
-        for s in task["steps"][1:]:
-            comp = [(k, v) for k, v in (("N", s[1]), ("E", s[2]), ("up", -s[3])) if v]
-            ev.append({"t": s[0], "kind": "step", "label": ("step to " + " ".join(f"{k}{v:+g}" for k, v in comp) + " m")
-                       if comp else "step back to the handover point"})
+        st = task["steps"]
+        for i in range(1, len(st)):
+            ev.append({"t": st[i][0], "kind": "step", "label": labels.step_text(st[i - 1][1:], st[i][1:])})
     for e in man.get("events_applied") or []:
+        raw = json.dumps({k: v for k, v in e.items() if k not in ("t_s", "t_applied")}, separators=(",", ":"))
         if "push" in e:
             p = e["push"]
-            comp = [(k, v) for k, v in (("N", p.get("n", 0)), ("E", p.get("e", 0)), ("up", -p.get("d", 0))) if v]
-            lab = "push " + " ".join(f"{k}{v:+g}" for k, v in comp) + f" m/s² for {p['ms']} ms"
-            ev.append({"t": e["t_applied"], "kind": "push", "label": lab,
+            ev.append({"t": e["t_applied"], "kind": "push", "label": labels.event_text(e), "raw": raw,
                        "vec": [p.get("e", 0), p.get("n", 0), -p.get("d", 0)], "ms": p["ms"]})
-        elif "derate" in e:
-            ev.append({"t": e["t_applied"], "kind": "theta", "label": f"thrust to {e['derate']:g} × available"})
         else:
-            ev.append({"t": e["t_applied"], "kind": "param",
-                       "label": ", ".join(f"{k}={v:g}" if isinstance(v, (int, float)) else f"{k}={v}"
-                                          for k, v in (e.get("params") or e.get("params_sent") or {}).items())})
+            ev.append({"t": e["t_applied"], "kind": "theta" if "derate" in e else "param",
+                       "label": labels.event_text(e), "raw": raw})
     for p in man.get("pilot_modes_applied") or []:
-        ev.append({"t": p.get("t_applied", p["t_s"]), "kind": "pilot", "label": f"pilot sets {p['mode']}"})
+        ev.append({"t": p.get("t_applied", p["t_s"]), "kind": "pilot", "label": labels.pilot_text(p["mode"])})
     if loop.get("trip"):
-        ev.append({"t": loop["trip_t"], "kind": "trip", "label": f"loop stopped: {loop['trip']}"})
+        ev.append({"t": loop["trip_t"], "kind": "trip", "raw": loop["trip"],
+                   "label": labels.fill(labels.L("外环停止：{w}", "outer loop stopped: {w}"), w=labels.trip_text(loop["trip"]))})
     out["events"] = sorted(ev, key=lambda e: e["t"])
+    out["text"] = labels.run_text(sc, summ, metrics, loop, hand.get("hover_thrust"), out["events"])
+    hp = headline or next(iter(sc.get("pass") or {}), "iae_m_s")
+    out["group_info"] = {"name": sc.get("name"), "headline": labels.headline_info(sc, hp),
+                         "attrs": labels.group_attrs(sc), "summary": out["text"]["summary"]}
+    out["headline_value"] = labels.headline_value(metrics, hp)
 
     gf = rd / "gusts.csv.gz"
     if gf.exists():
@@ -176,37 +189,64 @@ def export_run(rd: str | Path, group: str | None = None) -> dict:
 
 
 def _write_run(args):
-    rd, data_dir, group = args
+    rd, data_dir, group, headline = args
     try:
-        d = export_run(rd, group)
+        d = export_run(rd, group, headline)
     except Exception as e:                              # one bad run must not stop the export
         return {"id": Path(rd).name, "error": repr(e)}
     (data_dir / f"{d['id']}.js").write_text(
         "window.REPLAY_LOADED(" + json.dumps(d, separators=(",", ":")) + ");\n", encoding="utf-8")
     m = d["meta"]
-    return {"id": d["id"], "group": group or m["name"], "name": m["name"], "mass_kg": m["mass_kg"],
+    g = group or m["name"]
+    return {"id": d["id"], "group": g, "name": m["name"], "mass_kg": m["mass_kg"],
             "derate": m["derate"], "sensors": m["sensors"], "seed": m["seed"], "outcome": m["outcome"],
-            "pass": m["pass"], "landed": m["landed"], "law": m["law"], "law_args": m["law_args"]}
+            "pass": m["pass"], "landed": m["landed"], "law": m["law"], "law_args": m["law_args"],
+            "tw": round(thrust_to_weight(m["mass_kg"], m["derate"]), 4),        # x axis of the robustness curves
+            "completed": m["completed"], "state": d["text"]["verdict"]["state"],
+            # for the overview: the result in words, why it did not pass, the task's headline value
+            "verdict": d["text"]["verdict"], "causes": d["text"]["causes"], "hv": d["headline_value"],
+            "_gi": d["group_info"]}
 
 
-def export(targets: list[tuple[Path, str | None]], out: Path, title: str, workers: int = 8) -> dict:
+def export(targets: list[tuple[Path, str | None]], out: Path, title: str, workers: int = 8,
+           headlines: dict | None = None) -> dict:
+    """headlines: {group label: metric pattern} from the batch file (`headline` of each group)."""
     data_dir = out / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     idx_f = out / "index.js"
-    old = {}
+    old, groups, order = {}, {}, []
     if idx_f.exists():                                   # adding runs keeps the ones exported before
         txt = idx_f.read_text(encoding="utf-8")
-        old = {r["id"]: r for r in json.loads(txt[txt.index("=") + 1:].rstrip().rstrip(";"))["runs"]}
+        prev = json.loads(txt[txt.index("=") + 1:].rstrip().rstrip(";"))
+        old = {r["id"]: r for r in prev["runs"]}
+        groups, order = prev.get("groups") or {}, prev.get("group_order") or []
+    headlines = headlines or {}
     with Pool(min(workers, max(len(targets), 1))) as pool:
-        res = pool.map(_write_run, [(str(rd), data_dir, g) for rd, g in targets])
+        res = pool.map(_write_run, [(str(rd), data_dir, g, headlines.get(g)) for rd, g in targets])
     errors = [r for r in res if "error" in r]
     for r in res:
         if "error" not in r:
+            g = r["group"]
+            groups[g] = r.pop("_gi")
+            order = order if g in order else order + [g]
             old[r["id"]] = r
-    index = {"title": title, "runs": sorted(old.values(), key=lambda r: (str(r["group"]), r["mass_kg"], -r["derate"],
-                                                                          r["seed"] or 0, r["id"]))}
+    titles = labels.group_titles(groups)                 # a group is named by its task + what sets it apart
+    for g, t in titles.items():
+        groups[g]["title"] = t
+    for r in old.values():
+        r["group_title"] = titles.get(r["group"], labels.task_title(r["group"]))
+    order = [g for g in order if g in groups] + [g for g in groups if g not in order]
+    rank = {g: i for i, g in enumerate(order)}
+    # "stamp" goes into the data URLs, so a browser never shows a cached older export
+    for r in old.values():                               # entries exported before the curves existed
+        r.setdefault("tw", round(thrust_to_weight(r["mass_kg"], r["derate"]), 4))
+    index = {"title": title, "stamp": int(time.time()), "tmax_n": rated_thrust(), "group_order": order, "groups": groups,
+             "runs": sorted(old.values(), key=lambda r: (rank.get(r["group"], len(rank)), str(r["group"]), r["mass_kg"],
+                                                         -r["derate"], r["seed"] or 0, r["id"]))}
     idx_f.write_text("window.REPLAY_INDEX = " + json.dumps(index, separators=(",", ":")) + ";\n", encoding="utf-8")
     shutil.copyfile(VIEWER, out / "index.html")
+    shutil.copyfile(THREE_JS, out / "three.min.js")
+    shutil.copyfile(OVERVIEW, out / "overview.html")
     return {"out": str(out), "runs": len(res) - len(errors), "errors": errors}
 
 
@@ -217,19 +257,23 @@ def main() -> int:
     ap.add_argument("--out", help="output folder (default: <batch>/replay or results/replay)")
     ap.add_argument("--workers", type=int, default=8)
     a = ap.parse_args()
+    headlines = {}
     if a.batch:
         bd = Path(a.batch)
         df = pd.read_csv(bd / "runs.csv")
         targets = [(Path(rd), g) for rd, g in zip(df.run_dir, df.group) if isinstance(rd, str)]
         out, title = Path(a.out or bd / "replay"), bd.name
+        bj = bd / "batch.json"
+        if bj.exists():
+            headlines = {g["label"]: g["headline"] for g in json.loads(bj.read_text())["groups"] if g.get("headline")}
     elif a.run:
         targets = [(Path(r), None) for r in a.run]
         out, title = Path(a.out or RESULTS / "replay"), "runs"
     else:
         ap.error("give a results/<batch> folder or --run <run_dir>")
-    r = export(targets, out, title, a.workers)
+    r = export(targets, out, title, a.workers, headlines)
     print(json.dumps(r, indent=2))
-    print(f"open {out / 'index.html'}")
+    print(f"open {out / 'overview.html'}")
     return 0 if not r["errors"] else 1
 
 

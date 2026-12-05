@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>UAV SITL batch overview</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--
+  Batch overview for runs exported by analysis/replay.py (index.js next to this file; written there as
+  overview.html). Self-contained: no internet, no server.
+  One look: how many runs passed; every task x theta point, each run a mark, the task's main metric of
+  each run against its limit; why runs did not pass; every run one click from its replay (index.html).
+  All text comes from analysis/labels.py through index.js ({zh, en} objects) or from TXT below.
+-->
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f4f3f0; --surface-1: #fcfcfb; --line: #e4e3df; --line-2: #cfcdc6;
+  --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #8a8882;
+  --good: #0ca30c; --serious: #ec835a; --critical: #d03b3b;   /* status only, always with a glyph and a label */
+  --series-1: #2a78d6;                                         /* the batch's curve */
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { font: 13px/1.45 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--surface-0); color: var(--text-primary); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; background: var(--surface-1); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+header .title { font-weight: 600; }
+a { color: inherit; }
+header a.nav { color: var(--text-secondary); text-decoration: none; border: 1px solid var(--line-2); border-radius: 6px; padding: 2px 9px; }
+header a.nav:hover { color: var(--text-primary); border-color: var(--text-secondary); }
+button { font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--line-2); border-radius: 6px; padding: 3px 8px; cursor: pointer; white-space: nowrap; }
+button.on { background: var(--text-primary); color: var(--surface-1); border-color: var(--text-primary); }
+.lang { margin-left: auto; display: flex; }
+.lang button { border-radius: 0; padding: 2px 9px; font-size: 12px; }
+.lang button:first-child { border-radius: 6px 0 0 6px; }
+.lang button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+main { padding: 12px 16px 24px; display: flex; flex-direction: column; gap: 12px; max-width: 1500px; }
+.panel { background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+h2 { font-size: 14px; margin: 0; }
+.muted { color: var(--text-muted); }
+.sec { color: var(--text-secondary); }
+
+/* summary */
+#sum .lead { font-size: 15px; line-height: 1.55; max-width: 1000px; }
+.tiles { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0 4px; }
+.tile { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; min-width: 130px; }
+.tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.tile .v small { font-size: 13px; font-weight: 400; color: var(--text-secondary); margin-left: 4px; }
+.tile .k { color: var(--text-secondary); font-size: 12px; display: flex; align-items: center; gap: 5px; }
+#sum .meta { margin-top: 8px; color: var(--text-secondary); }
+#sum .warn { margin-top: 8px; color: var(--text-secondary); border-left: 3px solid var(--line-2); padding-left: 8px; }
+
+/* status marks: one per run */
+.mk { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 3px; color: #fff; font-size: 10px; font-weight: 700; line-height: 1; flex: none; }
+.mk.pass { background: var(--good); }
+.mk.fail { background: var(--serious); }
+.mk.trip { background: var(--critical); }
+.mk.error { background: var(--text-muted); }
+
+/* matrix */
+.sec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-bottom: 8px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--text-secondary); font-size: 12px; align-items: center; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend .dotk { width: 8px; height: 8px; border-radius: 50%; background: var(--text-secondary); display: inline-block; }
+.legend .limk { width: 2px; height: 12px; background: var(--text-primary); display: inline-block; }
+.scroll { overflow-x: auto; }
+table.mx { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 760px; }
+table.mx th, table.mx td { border-bottom: 1px solid var(--line); padding: 7px 8px; vertical-align: top; }
+table.mx thead th { font-weight: 600; text-align: center; color: var(--text-secondary); font-size: 12px; border-bottom: 1px solid var(--line-2); }
+table.mx thead tr:first-child th.grp { border-bottom: 1px solid var(--line); }
+table.mx th.corner { text-align: left; vertical-align: bottom; }
+table.mx th.rowh { text-align: left; font-weight: 400; width: 230px; }
+.rowh .tn { font-weight: 600; }
+.rowh .hn { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+td.cell { min-width: 118px; }
+td.tot, tfoot td { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+tfoot th, tfoot td { border-bottom: 0; color: var(--text-secondary); }
+tfoot th { text-align: left; font-weight: 600; }
+.clk { cursor: pointer; }
+.clk:hover { background: var(--surface-0); }
+.selected { box-shadow: inset 0 0 0 2px var(--text-primary); border-radius: 4px; }
+.marks { display: flex; flex-wrap: wrap; gap: 3px; min-height: 14px; }
+.cnts { display: flex; gap: 8px; font-variant-numeric: tabular-nums; font-size: 12px; }
+.cnts span { display: inline-flex; gap: 3px; align-items: center; }
+.strip { position: relative; height: 12px; margin: 8px 2px 4px; }
+.strip .track { position: absolute; left: 0; right: 0; top: 5px; height: 2px; background: var(--line); border-radius: 1px; }
+.strip .lim { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text-primary); }
+.strip .dot { position: absolute; top: 2px; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: var(--text-secondary); opacity: .75; box-shadow: 0 0 0 1.5px var(--surface-1); }
+.strip .dot.out { background: var(--surface-1); border: 1.5px solid var(--text-secondary); opacity: 1; }
+.cline { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.cline .k { font-weight: 600; }
+.cline .m { color: var(--text-secondary); white-space: nowrap; }
+td.empty { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--line) 6px 7px); }
+.note { color: var(--text-muted); font-size: 12px; margin: 8px 0 0; max-width: 1000px; }
+
+/* robustness curves */
+.rgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.rp { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+.rp:hover { border-color: var(--line-2); }
+.rp.selected { box-shadow: inset 0 0 0 2px var(--text-primary); }
+.rp .tn { font-weight: 600; }
+.rp .hn { color: var(--text-secondary); font-size: 12px; }
+.rp .rt { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; margin-top: 2px; }
+svg.rb { width: 100%; height: auto; display: block; margin-top: 4px; overflow: visible; }
+svg.rb text { font-size: 10px; fill: var(--text-secondary); font-variant-numeric: tabular-nums; }
+svg.rb text.lim, svg.rb text.end { fill: var(--text-primary); }
+svg.rb text.end { font-weight: 600; }
+svg.rb text.trip { fill: #fff; font-weight: 700; }
+.legend .ln { width: 16px; height: 0; border-top: 2px solid var(--series-1); display: inline-block; }
+.legend .dl { width: 16px; height: 0; border-top: 1.5px dashed var(--text-primary); display: inline-block; }
+.legend .sd { width: 5px; height: 5px; border-radius: 50%; background: var(--series-1); opacity: .5; display: inline-block; }
+
+/* detail */
+#det .cols { display: grid; grid-template-columns: minmax(260px, 380px) minmax(0, 1fr); gap: 18px; margin-top: 10px; }
+@media (max-width: 900px) { #det .cols { grid-template-columns: 1fr; } }
+h3 { font-size: 12px; margin: 0 0 6px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .04em; }
+.cause { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 6px 4px; white-space: normal; }
+.cause:hover { background: var(--surface-0); }
+.cause.on { background: var(--surface-0); box-shadow: inset 3px 0 0 var(--text-primary); }
+.cause .n { font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.cause .bar { grid-column: 1 / span 2; height: 4px; background: var(--line); border-radius: 2px; position: relative; }
+.cause .bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--text-secondary); border-radius: 2px; min-width: 2px; }
+.run { display: grid; grid-template-columns: auto auto 1fr auto; gap: 2px 8px; align-items: start; padding: 7px 4px; border-bottom: 1px solid var(--line); }
+.run:hover { background: var(--surface-0); }
+.run .mk { margin-top: 2px; }
+.run input { margin: 3px 0 0; }
+.run .rl { font-weight: 600; }
+.run .vd { grid-column: 3 / span 2; color: var(--text-secondary); }
+.run a.go { white-space: nowrap; color: var(--text-secondary); text-decoration: none; border: 1px solid var(--line-2); border-radius: 6px; padding: 0 7px; }
+.run a.go:hover { color: var(--text-primary); border-color: var(--text-secondary); }
+#pickbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; color: var(--text-secondary); min-height: 26px; }
+#pickbar a { color: var(--surface-1); background: var(--text-primary); border-radius: 6px; padding: 2px 9px; text-decoration: none; }
+.filt { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: var(--text-secondary); flex-wrap: wrap; }
+#tip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--line-2); border-radius: 6px; padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.08); display: none; z-index: 20; max-width: 420px; }
+#tip .tr { display: flex; gap: 6px; align-items: center; margin: 2px 0; white-space: nowrap; }
+#tip .tv { margin-left: auto; padding-left: 10px; font-variant-numeric: tabular-nums; }
+#msg { padding: 40px; color: var(--text-secondary); }
+</style>
+</head>
+<body class="viz-root">
+<header>
+  <span class="title"><span data-i18n="app"></span> · <span id="btitle"></span></span>
+  <a class="nav" href="index.html" data-i18n="to_replay"></a>
+  <span class="lang"><button data-lang="zh">中文</button><button data-lang="en">EN</button></span>
+</header>
+<main>
+  <section id="sum" class="panel"></section>
+  <section id="mx" class="panel">
+    <div class="sec-head"><h2 data-i18n="h_matrix"></h2><div class="legend" id="mlegend"></div></div>
+    <div class="scroll"><table class="mx" id="matrix"></table></div>
+    <p class="note" data-i18n="m_note"></p>
+  </section>
+  <section id="rob" class="panel">
+    <div class="sec-head"><h2 data-i18n="h_rob"></h2><div class="legend" id="rlegend"></div></div>
+    <div class="rgrid" id="rgrid"></div>
+    <p class="note" id="rnote"></p>
+  </section>
+  <section id="det" class="panel">
+    <h2 id="dtitle"></h2>
+    <div class="cols">
+      <div id="causes"></div>
+      <div><h3 id="rhead"></h3><div class="filt" id="filt"></div><div id="pickbar"></div><div id="runs"></div></div>
+    </div>
+  </section>
+</main>
+<div id="tip"></div>
+<script>/* a re-export writes index.js again under the same name: never take it from the cache */
+document.write('<script src="index.js?t=' + Date.now() + '"><\/script>');</script>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const IDX = window.REPLAY_INDEX;
+
+// ------------------------------------------------------------------ language
+const TXT = {
+  zh: {app: "仿真飞行批次总览", to_replay: "逐次回放 →", runs_n: n => `${n} 次飞行`, flights: "次",
+       st_pass: "通过", st_fail: "飞完但未达标", st_trip: "提前中止", st_error: "运行出错",
+       st_short: {pass: "通过", fail: "未达标", trip: "提前中止", error: "出错"},
+       lead: (n, p, pct, f, t, e) => `${n} 次飞行中，${p} 次通过（${pct}），${f} 次飞完全程但没达到要求，${t} 次提前中止${e ? `，${e} 次运行出错` : ""}。`,
+       lead_land: k => k ? `${k} 次没有确认降落。` : "每次都确认降落了。",
+       lead_tasks: (k, g, T) => T > 1 ? `${g} 个任务中，${k} 个在全部 ${T} 个机体参数下每次都通过。` : "",
+       t_pass: "通过", t_fail: "未达标", t_trip: "提前中止", t_error: "运行出错", t_land: "未确认降落",
+       law_one: l => `控制律：${l}`, law_many: "控制律：各任务不同（见每行）",
+       small_n: (lo, hi) => `每个格子只有 ${lo === hi ? lo : lo + "–" + hi} 次飞行：通过次数只够筛查明显的问题。比较两套控制律，每个格子需要约 60 次（T5 的结论）。`,
+       h_matrix: "任务 × 机体参数", corner: "任务 ＼ 机体", total: "合计", thrust: "推力", seed: "种子",
+       lg_mark: "每个方块是一次飞行：", lg_dot: "每次飞完全程的主指标", lg_lim: "要求的界限",
+       m_note: "格子里：上排方块是每次飞行的结果；下面横线上的点是每次飞完全程的飞行的主指标，竖线是要求的界限（在横线 2/3 处），越往右越差，超出范围的画成空心点；底行是通过次数和这些飞行主指标的均值（提前中止的不计入）。点格子、行首或列首，下面列出对应的飞行。",
+       main: "主指标", req: "要求", no_bound: "（没有设界限）", mean: "均值", no_mean: "无可比数据",
+       all_tasks: "全部任务", all_theta: "全部机体参数",
+       h_causes: n => `没通过的原因 · ${n} 次没通过`, all_pass: "这些飞行全部通过。",
+       causes_note: "提前中止的飞行只记中止原因；飞完全程的飞行，没满足的每项要求各记一次，所以次数加起来可能多于飞行次数。点一项只看这些飞行。",
+       h_runs: n => `飞行 · ${n} 次`, show_all: "显示全部", only_bad: "只看没通过的", filtered: c => `只看：${c}`, clear: "取消筛选",
+       pick0: "勾选两次飞行可以叠加回放。", pick1: "已选 1 次，再选一次即可叠加回放。", pick2: "叠加回放这两次 →", unpick: "清除",
+       replay: "回放 →", none_here: "这里没有飞行。",
+       tip_click: "点击列出这些飞行",
+       h_rob: "鲁棒性：主指标随推重比的变化",
+       rb_x: "推重比（越往右推力余量越小）", rb_lim: b => `要求 ${b}`, rb_aria: "主指标随推重比变化的曲线",
+       rb_trend: (a, b, va, vb, r) => `推重比 ${a} → ${b}：均值 ${va} → ${vb}${r != null && isFinite(r) ? `（×${r.toFixed(1)}）` : ""}`,
+       rb_worst_trip: (th, tw, k, n) => `最差：${th}（推重比 ${tw}），${n} 次中 ${k} 次提前中止`,
+       rb_worst_over: (th, tw, v, p) => `最差：${th}（推重比 ${tw}），均值 ${v}，超出要求 ${p}`,
+       rb_worst_ok: (th, tw, v, p) => `最差：${th}（推重比 ${tw}），均值 ${v}，离要求还有 ${p} 的余量`,
+       rb_worst_plain: (th, tw, v) => `最差：${th}（推重比 ${tw}），均值 ${v}`,
+       rl_shape: d => `推力 ${d} % 的均值`, rl_mean: "每个机体参数的均值", rl_line: "均值按推重比连线", rl_run: "单次（飞完全程）", rl_lim: "要求", rl_trip: "提前中止（旁边是次数）",
+       rb_tip: (th, tw, k, n, mean, t, vals) => `<b>${th}</b> · 推重比 ${tw}<br>${k}/${n} 次通过${t ? ` · ${t} 次提前中止` : ""}<br>均值 ${mean}${vals ? `<br>各次：${vals}` : ""}`,
+       r_note: t => `横轴是推重比：最大推力 ${t} N × 可用推力比例 ÷ 重量，越往右推力余量越小（越难）。每个形状是一个机体参数下飞完全程的飞行的均值，小点是单次，连线按推重比排列；红色“!”是提前中止的飞行，它们不在均值里。推重比几乎相同的两个点（1.4 kg 满推力和 1.2 kg 推力 85 %，1.6 kg 满推力和 1.4 kg 推力 85 %）如果结果也接近，说明起作用的主要是推力余量本身。每个机体参数只有几次飞行，曲线只看趋势；要找出从哪个推重比开始失效，需要更密的参数扫描。点一张图，下面列出这个任务的飞行。`,
+       old: "这个 index.js 是旧版导出的，缺少总览需要的数据。用 python analysis/replay.py results/<批次> 重新导出。",
+       noindex: "这个页面旁边没有 index.js。先用 python analysis/replay.py results/<批次> 导出，再打开它生成的 overview.html。"},
+  en: {app: "SITL batch overview", to_replay: "run replay →", runs_n: n => `${n} runs`, flights: "",
+       st_pass: "passed", st_fail: "flew to the end, requirements not met", st_trip: "stopped early", st_error: "run failed",
+       st_short: {pass: "passed", fail: "not met", trip: "stopped early", error: "failed"},
+       lead: (n, p, pct, f, t, e) => `Of ${n} runs, ${p} passed (${pct}), ${f} flew to the end without meeting the requirements, ${t} stopped early${e ? `, ${e} failed to run` : ""}.`,
+       lead_land: k => k ? ` Landing not confirmed in ${k}.` : " Every landing was confirmed.",
+       lead_tasks: (k, g, T) => T > 1 ? ` ${k} of ${g} tasks passed every run at all ${T} vehicle points.` : "",
+       t_pass: "passed", t_fail: "not met", t_trip: "stopped early", t_error: "failed", t_land: "landing not confirmed",
+       law_one: l => `Control law: ${l}`, law_many: "Control law: differs per task (see rows)",
+       small_n: (lo, hi) => `Each cell holds only ${lo === hi ? lo : lo + "–" + hi} runs: pass counts screen for obvious problems only. Comparing two laws needs about 60 runs per cell (T5).`,
+       h_matrix: "Tasks × vehicle parameters", corner: "task \\ vehicle", total: "total", thrust: "thrust", seed: "seed",
+       lg_mark: "each square is one run:", lg_dot: "main metric of a run flown to the end", lg_lim: "required limit",
+       m_note: "In a cell: the squares are the runs; the dots on the line are the main metric of each run flown to the end, the vertical tick is the required limit (at two thirds of the line), further right is worse, hollow dots are off the scale; the bottom line is the pass count and the mean main metric of those runs (runs that stopped early are left out). Click a cell, row or column to list its runs below.",
+       main: "main metric", req: "required", no_bound: "(no limit set)", mean: "mean", no_mean: "nothing comparable",
+       all_tasks: "all tasks", all_theta: "all vehicle points",
+       h_causes: n => `Why runs did not pass · ${n} not passed`, all_pass: "All of these runs passed.",
+       causes_note: "A run that stopped early counts only its stop reason; a run flown to the end counts once for each requirement it missed, so the counts can add up to more than the runs. Click one to list those runs.",
+       h_runs: n => `Runs · ${n}`, show_all: "show all", only_bad: "only not passed", filtered: c => `only: ${c}`, clear: "clear filter",
+       pick0: "Tick two runs to overlay them in the replay.", pick1: "1 ticked, tick one more to overlay.", pick2: "overlay these two →", unpick: "clear",
+       replay: "replay →", none_here: "No runs here.",
+       tip_click: "click to list these runs",
+       h_rob: "Robustness: the main metric against thrust-to-weight",
+       rb_x: "thrust-to-weight (less to spare further right)", rb_lim: b => `required ${b}`, rb_aria: "main metric against thrust-to-weight",
+       rb_trend: (a, b, va, vb, r) => `Thrust-to-weight ${a} → ${b}: mean ${va} → ${vb}${r != null && isFinite(r) ? ` (×${r.toFixed(1)})` : ""}`,
+       rb_worst_trip: (th, tw, k, n) => `Worst: ${th} (thrust-to-weight ${tw}), ${k} of ${n} stopped early`,
+       rb_worst_over: (th, tw, v, p) => `Worst: ${th} (thrust-to-weight ${tw}), mean ${v}, ${p} over the limit`,
+       rb_worst_ok: (th, tw, v, p) => `Worst: ${th} (thrust-to-weight ${tw}), mean ${v}, ${p} below the limit`,
+       rb_worst_plain: (th, tw, v) => `Worst: ${th} (thrust-to-weight ${tw}), mean ${v}`,
+       rl_shape: d => `mean at ${d} % thrust`, rl_mean: "mean at each vehicle point", rl_line: "means joined by thrust-to-weight", rl_run: "single run (flown to the end)", rl_lim: "required", rl_trip: "stopped early (count beside)",
+       rb_tip: (th, tw, k, n, mean, t, vals) => `<b>${th}</b> · thrust-to-weight ${tw}<br>${k}/${n} passed${t ? ` · ${t} stopped early` : ""}<br>mean ${mean}${vals ? `<br>runs: ${vals}` : ""}`,
+       r_note: t => `The horizontal axis is thrust-to-weight: max thrust ${t} N × available share ÷ weight; further right there is less thrust to spare (harder). Each shape is the mean of the runs flown to the end at one vehicle point, the small dots single runs, the line joins the means by thrust-to-weight; a red "!" marks runs that stopped early, which are not in the mean. Two points with almost the same ratio (1.4 kg at full thrust and 1.2 kg at 85 %, 1.6 kg at full and 1.4 kg at 85 %) that also give about the same result say it is the thrust margin itself that matters. A few runs per point: read the trend only; finding where it starts to fail needs a denser sweep. Click a chart to list that task's runs below.`,
+       old: "This index.js comes from an older export and lacks the overview data. Export again with python analysis/replay.py results/<batch>.",
+       noindex: "No index.js next to this page. Export runs with python analysis/replay.py results/<batch> and open the overview.html it writes."},
+};
+const store = {get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }};
+let LANG = store.get("replay.lang") === "en" ? "en" : "zh";               // shared with the replay page
+const tx = (k, ...a) => { const v = TXT[LANG][k] ?? TXT.en[k] ?? k; return typeof v === "function" ? v(...a) : v; };
+const tr = v => (v && typeof v === "object") ? (v[LANG] ?? v.en ?? "") : (v ?? "");
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+// numbers as analysis/labels.py writes them: 3 significant digits, never in exponent form
+function num(v, sig = 3) {
+  if (v == null || !isFinite(v)) return "—";
+  if (v === 0) return "0";
+  const d = sig - 1 - Math.floor(Math.log10(Math.abs(v)));
+  return v.toFixed(Math.max(0, Math.min(d, 4)));
+}
+const withUnit = (s, u) => !u ? s : ["%", "°", "×"].includes(u) ? s + u : s + " " + u;
+const pct = (k, n) => n ? `${Math.round(100 * k / n)} %` : "—";
+
+// ------------------------------------------------------------------ data
+const RUNS = (IDX && IDX.runs) || [];
+const GROUPS = (IDX && IDX.groups) || {};
+const ORDER = (IDX && IDX.group_order) || [...new Set(RUNS.map(r => r.group))];
+const thKey = r => `${r.mass_kg}|${r.derate}`;
+const THETAS = [...new Map(RUNS.map(r => [thKey(r), {key: thKey(r), mass: r.mass_kg, derate: r.derate}])).values()]
+  .sort((a, b) => b.derate - a.derate || a.mass - b.mass);
+const thLabel = t => `${t.mass} kg · ${tx("thrust")} ${+(t.derate * 100).toFixed(1)} %`;
+const thOf = key => THETAS.find(t => t.key === key);
+const SEV = {trip: 0, error: 1, fail: 2, pass: 3};
+const GLYPH = {pass: "✓", fail: "✗", trip: "!", error: "?"};
+const state = r => r.state || (r.outcome === "ok" ? (r.pass ? "pass" : "fail") : r.outcome === "trip" ? "trip" : "error");
+const gTitle = g => GROUPS[g] && GROUPS[g].title ? tr(GROUPS[g].title) : g;
+const runsOf = (g, th) => RUNS.filter(r => (!g || r.group === g) && (!th || thKey(r) === th));
+function counts(rs) { const c = {pass: 0, fail: 0, trip: 0, error: 0}; for (const r of rs) c[state(r)]++; return c; }
+const mark = (r, title) => `<span class="mk ${state(r)}"${title ? ` title="${esc(title)}"` : ""}>${GLYPH[state(r)]}</span>`;
+const markOf = s => `<span class="mk ${s}">${GLYPH[s]}</span>`;
+const hvText = (g, v) => { const h = GROUPS[g] && GROUPS[g].headline; return h ? withUnit(num(v == null ? null : v * (h.scale || 1)), h.unit) : num(v); };
+const comparable = r => r.completed && r.hv != null;      // early-ended runs are not comparable (scorecard rule)
+
+// ------------------------------------------------------------------ state (kept in the URL)
+const S = {g: null, th: null, cause: null, onlyBad: false, picked: []};
+function readHash() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  S.g = ORDER.includes(h.get("g")) ? h.get("g") : null;
+  S.th = THETAS.some(t => t.key === h.get("th")) ? h.get("th") : null;
+  S.cause = h.get("c") || null; S.onlyBad = h.get("bad") === "1";
+}
+function writeHash() {
+  const h = new URLSearchParams();
+  if (S.g) h.set("g", S.g); if (S.th) h.set("th", S.th); if (S.cause) h.set("c", S.cause); if (S.onlyBad) h.set("bad", "1");
+  history.replaceState(null, "", "#" + h.toString());
+}
+
+// ------------------------------------------------------------------ summary
+function summary() {
+  const n = RUNS.length, c = counts(RUNS), noLand = RUNS.filter(r => r.landed !== true).length;
+  const allPass = ORDER.filter(g => runsOf(g).length && runsOf(g).every(r => state(r) === "pass")).length;
+  const sizes = ORDER.flatMap(g => THETAS.map(t => runsOf(g, t.key).length)).filter(k => k > 0);
+  const lo = Math.min(...sizes), hi = Math.max(...sizes);
+  const laws = [...new Set(ORDER.map(g => GROUPS[g] && GROUPS[g].attrs ? JSON.stringify(GROUPS[g].attrs.law) : ""))];
+  const law = laws.length === 1 && laws[0] ? tx("law_one", tr(JSON.parse(laws[0]))) : tx("law_many");
+  const tile = (s, v, k, sub) => `<div class="tile"><div class="v">${v}${sub ? `<small>${sub}</small>` : ""}</div><div class="k">${s ? markOf(s) : ""}${k}</div></div>`;
+  $("#sum").innerHTML = `
+    <div class="lead">${esc(tx("lead", n, c.pass, pct(c.pass, n), c.fail, c.trip, c.error) + tx("lead_land", noLand) + tx("lead_tasks", allPass, ORDER.length, THETAS.length))}</div>
+    <div class="tiles">${tile("pass", c.pass, tx("t_pass"), "/ " + n + " · " + pct(c.pass, n))}${tile("fail", c.fail, tx("t_fail"))}${tile("trip", c.trip, tx("t_trip"))}${c.error ? tile("error", c.error, tx("t_error")) : ""}${noLand ? tile(null, noLand, tx("t_land")) : ""}</div>
+    <div class="meta">${esc(law)}</div>
+    ${lo < 20 ? `<div class="warn">${esc(tx("small_n", lo, hi))}</div>` : ""}`;
+}
+
+// ------------------------------------------------------------------ matrix
+function rowScale(g) {
+  // one scale per task row, so the cells of a row compare along theta; the limit sits at two thirds
+  const h = GROUPS[g] && GROUPS[g].headline;
+  if (h && h.bound) return 1.5 * h.bound;
+  const vs = runsOf(g).filter(comparable).map(r => r.hv);
+  return vs.length ? Math.max(...vs) * 1.1 || 1 : 1;
+}
+function cellHTML(g, t, scale) {
+  const rs = runsOf(g, t.key).sort((a, b) => (a.seed ?? 0) - (b.seed ?? 0));
+  if (!rs.length) return `<td class="cell empty"></td>`;
+  const c = counts(rs), h = GROUPS[g] && GROUPS[g].headline, cmp = rs.filter(comparable);
+  const marks = rs.length <= 12 ? `<div class="marks">${rs.map(r => mark(r)).join("")}</div>` :
+    `<div class="cnts">${["pass", "fail", "trip", "error"].filter(s => c[s]).map(s => `<span>${markOf(s)}${c[s]}</span>`).join("")}</div>`;
+  const dots = cmp.map(r => { const f = r.hv / scale; return `<span class="dot${f > 1 ? " out" : ""}" style="left:${(Math.min(Math.max(f, 0), 1) * 100).toFixed(1)}%"></span>`; }).join("");
+  const lim = h && h.bound ? `<span class="lim" style="left:${(h.bound / scale * 100).toFixed(1)}%"></span>` : "";
+  const mean = cmp.length ? cmp.reduce((s, r) => s + r.hv, 0) / cmp.length : null;
+  const sel = S.g === g && S.th === t.key ? " selected" : "";
+  return `<td class="cell clk${sel}" data-g="${esc(g)}" data-th="${t.key}">${marks}
+    <div class="strip"><span class="track"></span>${lim}${dots}</div>
+    <div class="cline"><span class="k">${c.pass}/${rs.length}</span><span class="m">${mean == null ? tx("no_mean") : tx("mean") + " " + hvText(g, mean)}</span></div></td>`;
+}
+function totHTML(rs, attrs, sel) {
+  const c = counts(rs);
+  return `<td class="tot clk${sel ? " selected" : ""}" ${attrs}><b>${c.pass}/${rs.length}</b><div class="muted">${pct(c.pass, rs.length)}</div></td>`;
+}
+function matrix() {
+  const ders = [...new Set(THETAS.map(t => t.derate))];
+  const head1 = ders.map(d => `<th class="grp" colspan="${THETAS.filter(t => t.derate === d).length}">${tx("thrust")} ${+(d * 100).toFixed(1)} %</th>`).join("");
+  const head2 = THETAS.map(t => `<th class="col clk${S.th === t.key && !S.g ? " selected" : ""}" data-th="${t.key}">${t.mass} kg</th>`).join("");
+  const body = ORDER.map(g => {
+    const gi = GROUPS[g] || {}, h = gi.headline, scale = rowScale(g);
+    const hn = h ? `${tx("main")}：${tr(h.name)}${h.bound_text ? " · " + tx("req") + " " + tr(h.bound_text) : " " + tx("no_bound")}` : "";
+    return `<tr><th class="rowh clk${S.g === g && !S.th ? " selected" : ""}" data-g="${esc(g)}" title="${esc(tr(gi.summary))}"><div class="tn">${esc(gTitle(g))}</div><div class="hn">${esc(hn)}</div></th>
+      ${THETAS.map(t => cellHTML(g, t, scale)).join("")}${totHTML(runsOf(g), `data-g="${esc(g)}"`, S.g === g && !S.th)}</tr>`;
+  }).join("");
+  const foot = `<tr><th class="clk${!S.g && !S.th ? " selected" : ""}" data-all="1">${tx("total")}</th>${THETAS.map(t => totHTML(runsOf(null, t.key), `data-th="${t.key}"`, S.th === t.key && !S.g)).join("")}${totHTML(RUNS, `data-all="1"`, !S.g && !S.th)}</tr>`;
+  $("#matrix").innerHTML = `<thead><tr><th class="corner" rowspan="2">${tx("corner")}</th>${head1}<th rowspan="2">${tx("total")}</th></tr><tr>${head2}</tr></thead><tbody>${body}</tbody><tfoot>${foot}</tfoot>`;
+  $("#mlegend").innerHTML = `<span>${tx("lg_mark")}</span>` + ["pass", "fail", "trip", "error"].map(s => `<span>${markOf(s)}${tx("st_short")[s]}</span>`).join("") +
+    `<span><span class="dotk"></span>${tx("lg_dot")}</span><span><span class="limk"></span>${tx("lg_lim")}</span>`;
+}
+$("#matrix").addEventListener("click", e => {
+  const el = e.target.closest(".clk"); if (!el) return;
+  const g = el.dataset.g || null, th = el.dataset.th || null;
+  select(el.dataset.all ? null : g, el.dataset.all ? null : th);
+});
+function select(g, th) { S.g = g; S.th = th; S.cause = null; S.picked = []; writeHash(); matrix(); robust(); detail(); }
+
+// hover: the runs of a cell, one line each
+const tip = $("#tip");
+$("#matrix").addEventListener("mousemove", e => {
+  const td = e.target.closest("td.cell[data-g]");
+  if (!td) { tip.style.display = "none"; return; }
+  const g = td.dataset.g, rs = runsOf(g, td.dataset.th).sort((a, b) => SEV[state(a)] - SEV[state(b)] || (a.seed ?? 0) - (b.seed ?? 0));
+  const h = GROUPS[g] && GROUPS[g].headline, shown = rs.slice(0, 14);
+  tip.innerHTML = `<b>${esc(gTitle(g))} · ${esc(thLabel(thOf(td.dataset.th)))}</b>` +
+    shown.map(r => `<div class="tr">${mark(r)}<span>${tx("seed")} ${r.seed} · ${esc(tx("st_short")[state(r)])}</span><span class="tv">${h ? esc(tr(h.name)).replace(/（.*）| \(.*\)/, "") + " " + (comparable(r) ? hvText(g, r.hv) : "—") : ""}</span></div>`).join("") +
+    (rs.length > shown.length ? `<div class="muted">… ${rs.length - shown.length}</div>` : "") + `<div class="muted">${tx("tip_click")}</div>`;
+  tip.style.display = "block";
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+  tip.style.top = Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8) + "px";
+});
+$("#matrix").addEventListener("mouseleave", () => tip.style.display = "none");
+
+// ------------------------------------------------------------------ robustness curve: main metric against thrust-to-weight
+// The same code is in overview.html and compare.html (each page is self-contained). A series is one batch:
+// pts = [{tw, derate, mass, n, trips, vals: [main metric of each run flown to the end], mean}].
+const cv = n => getComputedStyle(document.body).getPropertyValue(n).trim();   // SVG attributes take colours, not var()
+const SHAPES = ["circle", "square", "triangle"];       // one per thrust level, so near-equal ratios stay apart
+function shape(kind, x, y, r, fill) {
+  const st = `fill="${fill}" stroke="${cv("--surface-1")}" stroke-width="2"`, f = v => v.toFixed(1);
+  if (kind === "square") return `<rect x="${f(x - r * .9)}" y="${f(y - r * .9)}" width="${f(r * 1.8)}" height="${f(r * 1.8)}" ${st}/>`;
+  if (kind === "triangle") return `<path d="M${f(x)},${f(y - r * 1.2)}L${f(x + r * 1.15)},${f(y + r * .8)}L${f(x - r * 1.15)},${f(y + r * .8)}Z" ${st} stroke-linejoin="round"/>`;
+  return `<circle cx="${f(x)}" cy="${f(y)}" r="${r}" ${st}/>`;
+}
+const shapeIcon = (kind, color) => `<svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true">${shape(kind, 6.5, 7, 4.2, color)}</svg>`;
+const tick = (v, step) => v.toFixed(Math.max(0, Math.ceil(-Math.log10(step) - 1e-9) + (Math.abs(step * 10 ** Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)) % 1) > 1e-6 ? 1 : 0)));
+function niceStep(span, n) { const s0 = span / n, mag = 10 ** Math.floor(Math.log10(s0)); return [1, 2, 2.5, 5, 10].map(k => k * mag).find(s => s >= s0 - 1e-12); }
+function rbPoint(tw, derate, mass, runs) {             // runs: [{state, completed?, hv}] -> one point of a series
+  const vals = runs.filter(r => r.hv != null && r.completed !== false && r.state !== "trip" && r.state !== "error").map(r => r.hv);
+  return {tw, derate, mass, n: runs.length, trips: runs.filter(r => r.state === "trip").length, pass: runs.filter(r => r.state === "pass").length,
+          vals, mean: vals.length ? vals.reduce((s, v) => s + v, 0) / vals.length : null};
+}
+// o: {series: [{name, color, pts}], tw: [lo, hi], derates, bound, boundText, unit, scale, w, h, ends, tip: tws -> html}
+function robustSVG(o) {
+  const S = o.series.length, W = o.w || 290, H = o.h || 200;
+  const m = {l: 38, r: o.ends ? 50 : 12, t: 10 + 12 * S, b: 36}, pw = W - m.l - m.r, ph = H - m.t - m.b, [tlo, thi] = o.tw;
+  const X = tw => m.l + (thi - tw) / (thi - tlo) * pw;             // less thrust to spare further right
+  const vals = o.series.flatMap(s => s.pts.flatMap(p => p.vals));
+  const raw = Math.max(o.bound || 0, ...vals, 0) * 1.08 || 1, ys = niceStep(raw, 4), top = Math.ceil(raw / ys - 1e-9) * ys;
+  const Y = v => m.t + ph - v / top * ph, f = v => v.toFixed(1);
+  let g = "";
+  for (let v = 0; v <= top + 1e-9; v += ys)
+    g += `<line x1="${m.l}" x2="${m.l + pw}" y1="${f(Y(v))}" y2="${f(Y(v))}" stroke="${cv("--line")}"/><text x="${m.l - 5}" y="${f(Y(v) + 3.5)}" text-anchor="end">${tick(v * o.scale, ys * o.scale)}</text>`;
+  const xs = niceStep(thi - tlo, 4);
+  for (let v = Math.ceil(tlo / xs - 1e-9) * xs; v <= thi + 1e-9; v += xs)
+    g += `<line x1="${f(X(v))}" x2="${f(X(v))}" y1="${m.t + ph}" y2="${m.t + ph + 4}" stroke="${cv("--line-2")}"/><text x="${f(X(v))}" y="${m.t + ph + 14}" text-anchor="middle">${tick(v, xs)}</text>`;
+  g += `<text x="${m.l + pw}" y="${H - 2}" text-anchor="end">${esc(tx("rb_x"))}</text>`;
+  if (o.unit) g += `<text x="${m.l - 5}" y="${m.t - 11}" text-anchor="end">${esc(o.unit)}</text>`;
+  if (o.bound) {
+    const y = Y(o.bound);
+    g += `<line x1="${m.l}" x2="${m.l + pw}" y1="${f(y)}" y2="${f(y)}" stroke="${cv("--text-primary")}" stroke-width="1.2" stroke-dasharray="5 3"/><text class="lim" x="${m.l + 3}" y="${f(y - 4)}">${esc(tx("rb_lim", o.boundText))}</text>`;
+  }
+  const ends = [];
+  o.series.forEach((s, si) => {
+    const dx = (si - (S - 1) / 2) * 5, pts = [...s.pts].sort((a, b) => b.tw - a.tw);
+    for (const p of pts) for (const v of p.vals) g += `<circle cx="${f(X(p.tw) + dx)}" cy="${f(Y(v))}" r="2.2" fill="${s.color}" opacity=".45"/>`;
+    const segs = [[]];                                   // a point without a mean (every run stopped early) breaks the line
+    for (const p of pts) { if (p.mean == null) segs.push([]); else segs[segs.length - 1].push(p); }
+    for (const sg of segs) if (sg.length > 1)
+      g += `<path d="${sg.map((p, i) => (i ? "L" : "M") + f(X(p.tw) + dx) + "," + f(Y(p.mean))).join("")}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`;
+    for (const p of pts) if (p.mean != null) g += shape(SHAPES[o.derates.indexOf(p.derate)] || "circle", X(p.tw) + dx, Y(p.mean), 4.5, s.color);
+    for (const p of pts) if (p.trips) {                  // stopped early: a row above the plot, one per series
+      const x = X(p.tw) + dx, y = 3 + si * 12;
+      g += `<rect x="${f(x - 5)}" y="${y}" width="10" height="10" rx="2" fill="${cv("--critical")}"/><text class="trip" x="${f(x)}" y="${y + 8.5}" text-anchor="middle">!</text>` +
+           (p.trips > 1 ? `<text x="${f(x + 7)}" y="${y + 8.5}">${p.trips}</text>` : "");
+    }
+    const last = pts.filter(p => p.mean != null).pop();
+    if (o.ends && last) ends.push({x: X(last.tw) + dx + 9, y: Y(last.mean) + 3.5, name: s.name});
+  });
+  ends.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 12) ends[i].y = ends[i - 1].y + 12;
+  for (const e of ends) g += `<text class="end" x="${f(e.x)}" y="${f(e.y)}">${esc(e.name)}</text>`;
+  // hover targets: points closer than 14 px share one (1.4 kg at full thrust and 1.2 kg at 85 % differ by 0.01)
+  const tws = [...new Set(o.series.flatMap(s => s.pts.map(p => p.tw)))].sort((a, b) => b - a), groups = [];
+  for (const t of tws) { const gr = groups[groups.length - 1]; if (gr && X(t) - X(gr[gr.length - 1]) < 14) gr.push(t); else groups.push([t]); }
+  for (const gr of groups) {
+    const x0 = X(gr[0]) - 11, x1 = X(gr[gr.length - 1]) + 11;
+    g += `<rect class="hit" x="${f(x0)}" y="0" width="${f(x1 - x0)}" height="${m.t + ph}" fill="transparent" data-tip="${esc(o.tip(gr))}"/>`;
+  }
+  return `<svg class="rb" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(tx("rb_aria"))}">${g}</svg>`;
+}
+// what the curve says, one series: how much the metric grows from the most to the least thrust to spare,
+// and the worst vehicle point against the limit
+function robustLines(pts, bound, unit, scale, thLab) {
+  if (!pts.length) return [];
+  const by = [...pts].sort((a, b) => b.tw - a.tw), hi = by[0], lo = by[by.length - 1], out = [];
+  const v = x => withUnit(num(x * scale), unit);
+  if (by.length > 1 && hi.mean != null && lo.mean != null) out.push(tx("rb_trend", hi.tw.toFixed(2), lo.tw.toFixed(2), v(hi.mean), v(lo.mean), hi.mean > 0 ? lo.mean / hi.mean : null));
+  const w = [...pts].sort((a, b) => b.trips / b.n - a.trips / a.n || (b.mean ?? -1) - (a.mean ?? -1))[0];
+  if (w.trips) out.push(tx("rb_worst_trip", thLab(w), w.tw.toFixed(2), w.trips, w.n));
+  else if (w.mean != null && bound) out.push(tx(w.mean > bound ? "rb_worst_over" : "rb_worst_ok", thLab(w), w.tw.toFixed(2), v(w.mean), Math.round(Math.abs(w.mean - bound) / bound * 100) + " %"));
+  else if (w.mean != null) out.push(tx("rb_worst_plain", thLab(w), w.tw.toFixed(2), v(w.mean)));
+  return out;
+}
+
+// one chart per task: this batch's curve (shown when the batch has at least three vehicle points)
+// shapes tell thrust levels apart where a few of them are crossed with several masses (the suite); a
+// one-mass sweep has a thrust level per point, so no shapes there
+const DERATES = [...new Set(THETAS.map(t => t.derate))].sort((a, b) => b - a);
+const SHAPED = DERATES.length <= SHAPES.length && new Set(THETAS.map(t => t.mass)).size > 1;
+const TW = THETAS.map(t => (runsOf(null, t.key)[0] || {}).tw).filter(v => v != null);
+function robust() {
+  const show = THETAS.length >= 3 && TW.length === THETAS.length;
+  $("#rob").style.display = show ? "" : "none";
+  if (!show) return;
+  const lo = Math.min(...TW), hi = Math.max(...TW), pad = (hi - lo) * 0.07 || 0.05, blue = cv("--series-1");
+  const thLab = p => thLabel({mass: p.mass, derate: p.derate});
+  $("#rgrid").innerHTML = ORDER.map(g => {
+    const gi = GROUPS[g] || {}, h = gi.headline || {}, sc = h.scale || 1;
+    const pts = THETAS.map(t => { const rs = runsOf(g, t.key); return rs.length ? rbPoint(rs[0].tw, t.derate, t.mass, rs) : null; }).filter(Boolean);
+    if (!pts.length) return "";
+    const v = x => withUnit(num(x * sc), h.unit);
+    const tip = tws => pts.filter(p => tws.includes(p.tw)).map(p => tx("rb_tip", esc(thLab(p)), p.tw.toFixed(2), p.pass, p.n,
+      p.mean == null ? "—" : v(p.mean), p.trips, p.vals.map(x => num(x * sc)).join(", ") + (p.vals.length ? (h.unit ? " " + h.unit : "") : ""))).join("<hr>");
+    const svg = robustSVG({series: [{name: IDX.title, color: blue, pts}], tw: [lo - pad, hi + pad], derates: SHAPED ? DERATES : [], bound: h.bound,
+      boundText: tr(h.bound_text), unit: h.unit, scale: sc, tip});
+    const lines = robustLines(pts, h.bound, h.unit, sc, thLab);
+    return `<div class="rp clk${S.g === g && !S.th ? " selected" : ""}" data-g="${esc(g)}"><div class="tn">${esc(gTitle(g))}</div>
+      <div class="hn">${esc(tx("main"))}：${esc(tr(h.name))}${h.bound_text ? " · " + tx("req") + " " + esc(tr(h.bound_text)) : " " + tx("no_bound")}</div>
+      ${svg}${lines.map(l => `<div class="rt">${esc(l)}</div>`).join("")}</div>`;
+  }).join("");
+  $("#rlegend").innerHTML = (SHAPED ? DERATES : [null]).map((d, i) => `<span>${shapeIcon(SHAPES[i] || "circle", blue)}${esc(d == null ? tx("rl_mean") : tx("rl_shape", +(d * 100).toFixed(1)))}</span>`).join("") +
+    `<span><span class="ln"></span>${tx("rl_line")}</span><span><span class="sd"></span>${tx("rl_run")}</span><span><span class="dl"></span>${tx("rl_lim")}</span>` +
+    `<span><span class="mk trip">!</span>${tx("rl_trip")}</span>`;
+  $("#rnote").textContent = tx("r_note", num(IDX.tmax_n));
+}
+$("#rgrid").addEventListener("click", e => { const el = e.target.closest(".rp"); if (el) { select(el.dataset.g, null); $("#det").scrollIntoView({behavior: "smooth", block: "start"}); } });
+$("#rgrid").addEventListener("mousemove", e => {
+  const el = e.target.closest("[data-tip]");
+  if (!el) { tip.style.display = "none"; return; }
+  tip.innerHTML = el.dataset.tip; tip.style.display = "block";
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+  tip.style.top = Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8) + "px";
+});
+$("#rgrid").addEventListener("mouseleave", () => tip.style.display = "none");
+
+// ------------------------------------------------------------------ detail: causes and runs
+function detail() {
+  const rs = runsOf(S.g, S.th);
+  $("#dtitle").textContent = `${S.g ? gTitle(S.g) : tx("all_tasks")} · ${S.th ? thLabel(thOf(S.th)) : tx("all_theta")} · ${tx("runs_n", rs.length)}`;
+  // causes, counted over the runs that did not pass
+  const bad = rs.filter(r => state(r) !== "pass"), cs = new Map();
+  for (const r of bad) for (const c of r.causes || []) {
+    if (!cs.has(c.id)) cs.set(c.id, {id: c.id, name: c.name, n: 0});
+    cs.get(c.id).n++;
+  }
+  const list = [...cs.values()].sort((a, b) => b.n - a.n || (a.id < b.id ? -1 : 1));
+  if (S.cause && !cs.has(S.cause)) S.cause = null;
+  const max = Math.max(1, ...list.map(c => c.n));
+  $("#causes").innerHTML = `<h3>${esc(tx("h_causes", bad.length))}</h3>` + (bad.length ? list.map(c =>
+    `<button class="cause${S.cause === c.id ? " on" : ""}" data-c="${esc(c.id)}"><span>${esc(tr(c.name))}</span><span class="n">${c.n}${tx("flights")}</span><span class="bar"><i style="width:${(c.n / max * 100).toFixed(1)}%"></i></span></button>`).join("") +
+    `<p class="note">${esc(tx("causes_note"))}</p>` : `<p class="muted">${esc(tx("all_pass"))}</p>`);
+  $("#causes").querySelectorAll(".cause").forEach(b => b.onclick = () => { S.cause = S.cause === b.dataset.c ? null : b.dataset.c; S.picked = []; writeHash(); detail(); });
+  runList(rs);
+}
+function runList(rs) {
+  let shown = rs;
+  if (S.cause) shown = shown.filter(r => (r.causes || []).some(c => c.id === S.cause));
+  else if (S.onlyBad) shown = shown.filter(r => state(r) !== "pass");
+  shown = [...shown].sort((a, b) => SEV[state(a)] - SEV[state(b)] || ORDER.indexOf(a.group) - ORDER.indexOf(b.group) ||
+    a.mass_kg - b.mass_kg || b.derate - a.derate || (a.seed ?? 0) - (b.seed ?? 0));
+  $("#rhead").textContent = tx("h_runs", shown.length);
+  const cname = S.cause && rs.flatMap(r => r.causes || []).find(c => c.id === S.cause);
+  $("#filt").innerHTML = S.cause ? `<span>${esc(tx("filtered", tr(cname.name)))}</span><button id="fclr">${tx("clear")}</button>` :
+    `<button id="fall" class="${S.onlyBad ? "" : "on"}">${tx("show_all")}</button><button id="fbad" class="${S.onlyBad ? "on" : ""}">${tx("only_bad")}</button>`;
+  if (S.cause) $("#fclr").onclick = () => { S.cause = null; writeHash(); detail(); };
+  else { $("#fall").onclick = () => { S.onlyBad = false; writeHash(); detail(); }; $("#fbad").onclick = () => { S.onlyBad = true; writeHash(); detail(); }; }
+  const label = r => [S.g ? null : gTitle(r.group), S.th ? null : thLabel(thOf(thKey(r))), `${tx("seed")} ${r.seed}`].filter(Boolean).join(" · ");
+  const link = (id, cmp) => `index.html#run=${encodeURIComponent(id)}${cmp ? "&cmp=" + encodeURIComponent(cmp) : ""}&cell=1`;
+  $("#runs").innerHTML = shown.length ? shown.map(r => `<div class="run">
+      <input type="checkbox" data-id="${esc(r.id)}"${S.picked.includes(r.id) ? " checked" : ""} aria-label="${esc(label(r))}">
+      ${mark(r, tx("st_short")[state(r)])}<span class="rl">${esc(label(r))}</span><a class="go" href="${link(r.id)}">${tx("replay")}</a>
+      <span class="vd">${esc(r.verdict ? tr(r.verdict.detail) : tx("st_" + state(r)))}</span></div>`).join("") : `<p class="muted">${tx("none_here")}</p>`;
+  $("#runs").querySelectorAll("input[type=checkbox]").forEach(cb => cb.onchange = () => {
+    const id = cb.dataset.id;
+    S.picked = cb.checked ? [...S.picked.filter(x => x !== id), id].slice(-2) : S.picked.filter(x => x !== id);
+    runList(rs);
+  });
+  $("#pickbar").innerHTML = S.picked.length === 2 ? `<a href="${link(S.picked[0], S.picked[1])}">${tx("pick2")}</a><button id="unpick">${tx("unpick")}</button>` :
+    `<span>${tx(S.picked.length ? "pick1" : "pick0")}</span>`;
+  const up = $("#unpick"); if (up) up.onclick = () => { S.picked = []; runList(rs); };
+}
+
+// ------------------------------------------------------------------ language switch, start
+function render() {
+  document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
+  document.querySelectorAll("[data-i18n]").forEach(e => e.textContent = tx(e.dataset.i18n));
+  document.querySelectorAll(".lang button").forEach(b => b.classList.toggle("on", b.dataset.lang === LANG));
+  $("#btitle").textContent = `${IDX.title} · ${tx("runs_n", RUNS.length)}`;
+  summary(); matrix(); robust(); detail();
+}
+document.querySelectorAll(".lang button").forEach(b => b.onclick = () => { LANG = b.dataset.lang; store.set("replay.lang", LANG); render(); });
+if (!IDX || !RUNS.length) {
+  document.body.innerHTML = `<div id="msg">${esc(tx("noindex"))}</div>`;
+} else if (!IDX.groups || RUNS.some(r => !("causes" in r))) {
+  document.body.innerHTML = `<div id="msg">${esc(tx("old"))}</div>`;
+} else {
+  readHash(); render();
+  addEventListener("hashchange", () => { readHash(); matrix(); robust(); detail(); });
+}
+</script>
+</body>
+</html>

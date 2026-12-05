@@ -5,7 +5,8 @@
 <title>UAV SITL replay</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!--
-  Replay viewer for runs exported by analysis/replay.py (index.js + data/<run_id>.js next to this file).
+  Replay viewer for runs exported by analysis/replay.py (index.js, three.min.js and data/<run_id>.js next to
+  this file).
   Self-contained: no internet, no server. Frame: east / north / up relative to the handover point [m];
   time relative to the start of the outer loop [s].
 -->
@@ -15,12 +16,16 @@
   --surface-0: #f4f3f0; --surface-1: #fcfcfb; --line: #e4e3df; --line-2: #cfcdc6;
   --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #8a8882;
   --truth: #2a78d6; --ekf: #eb6834; --cmp: #1baf7a; --ref: #52514e;
+  --good: #0ca30c; --serious: #ec835a; --critical: #d03b3b;   /* status only, always next to an icon and a label:
+     passed green, requirement not met orange, stopped early red (same as overview.html) */
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body { font: 13px/1.4 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--surface-0); color: var(--text-primary); }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 14px; background: var(--surface-1); border-bottom: 1px solid var(--line); }
 header .title { font-weight: 600; margin-right: 6px; }
+header a.nav { color: var(--text-secondary); text-decoration: none; border: 1px solid var(--line-2); border-radius: 6px; padding: 2px 9px; white-space: nowrap; }
+header a.nav:hover { color: var(--text-primary); border-color: var(--text-secondary); }
 header label { color: var(--text-secondary); display: flex; align-items: center; gap: 6px; }
 select, button { font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--line-2); border-radius: 6px; padding: 3px 7px; }
 button { cursor: pointer; }
@@ -31,6 +36,12 @@ select#run, select#cmp { max-width: 360px; }
 #view { position: relative; overflow: hidden; }
 #c3d { width: 100%; height: 100%; display: block; cursor: grab; }
 #c3d:active { cursor: grabbing; }
+#labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.l3 { position: absolute; left: 0; top: 0; display: none; font-size: 11px; white-space: nowrap; color: var(--text-secondary); text-shadow: 0 0 3px var(--surface-1), 0 0 3px var(--surface-1); }
+#nogl { position: absolute; inset: 0; padding: 60px 40px; color: var(--text-secondary); }
+/* dark scene: the text over it wears the dark-surface ink */
+#view.dark .l3 { color: #c3c2b7; text-shadow: 0 0 3px #070d17, 0 0 3px #070d17; }
+#view.dark #legend, #view.dark #readout { background: rgba(7,13,23,.72); color: #c3c2b7; }
 #viewbar { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
 #viewbar button { padding: 2px 7px; font-size: 12px; }
 #legend { position: absolute; bottom: 8px; left: 10px; font-size: 12px; color: var(--text-secondary); display: flex; gap: 12px; flex-wrap: wrap; background: rgba(252,252,251,.88); padding: 3px 6px; border-radius: 6px; }
@@ -62,24 +73,72 @@ table.kv tr.over td { font-weight: 600; }
 .plot canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 #tip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--line-2); border-radius: 6px; padding: 5px 8px; font: 12px/1.45 ui-monospace, Consolas, monospace; box-shadow: 0 2px 8px rgba(0,0,0,.08); display: none; z-index: 10; white-space: pre; }
 #msg { padding: 40px; color: var(--text-secondary); }
+button, #timeline label, header label { white-space: nowrap; }      /* Chinese would otherwise break per character */
+#timeline { flex-wrap: wrap; }
+#slider { min-width: 120px; }
+#viewbar { max-width: calc(100% - 250px); }                         /* wraps instead of running under the readout */
+.lang { margin-left: auto; display: flex; }
+.lang button { border-radius: 0; padding: 2px 9px; font-size: 12px; }
+.lang button:first-child { border-radius: 6px 0 0 6px; }
+.lang button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+/* info panel: the result in one sentence, the requirements as meters, everything else below */
+.verdict { border: 1px solid var(--line-2); border-left: 4px solid var(--critical); border-radius: 6px; padding: 8px 10px; margin: 10px 0 6px; }
+.verdict.pass { border-left-color: var(--good); }
+.verdict.fail { border-left-color: var(--serious); }
+.verdict.error { border-left-color: var(--text-muted); }
+.verdict .head { font-weight: 600; font-size: 14px; }
+.verdict .detail { color: var(--text-secondary); margin-top: 3px; }
+.chk { padding: 7px 0 8px; border-bottom: 1px solid var(--line); }
+.chk-top { display: flex; gap: 6px; align-items: baseline; }
+.chk-ico { width: 14px; flex: none; font-weight: 700; color: var(--text-muted); }
+.chk.over .chk-ico, .chk.unmet .chk-ico { color: var(--text-primary); }
+.chk-name { flex: 1; cursor: help; }
+.chk-val { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+.meter { position: relative; height: 6px; margin: 6px 0 4px 20px; background: var(--line); border-radius: 3px; }
+.meter .fill { position: absolute; left: 0; top: 0; bottom: 0; min-width: 2px; border-radius: 3px; background: var(--text-muted); }
+.chk.over .meter .fill { background: var(--serious); }
+.meter .tick { position: absolute; left: 66.667%; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text-primary); }
+.chk-sub { display: flex; justify-content: space-between; gap: 10px; margin-left: 20px; font-size: 12px; color: var(--text-secondary); }
+.chk-sub .lim { white-space: nowrap; margin-left: auto; }
+.rawkey { display: none; font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--text-muted); word-break: break-all; }
+#info.raw-on .rawkey { display: block; }
+#info details > summary { cursor: pointer; font-size: 12px; margin: 14px 0 4px; color: var(--text-secondary); }
+#info details.more > summary { margin: 6px 0 0; }
+#info h4 { font-size: 12px; font-weight: 600; margin: 10px 0 2px; }
+table.kv td.n { cursor: help; }
+.rawtoggle { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-secondary); margin: 2px 0 4px; }
+.foot { margin-top: 14px; color: var(--text-muted); font-size: 12px; }
+/* live view (tools/live_server.py): no run picker; a chip says whether the page is following a flight */
+#livechip { display: none; align-items: center; gap: 6px; border: 1px solid var(--line-2); border-radius: 999px; padding: 1px 10px; white-space: nowrap; }
+#livechip i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+#livechip.on i { background: var(--critical); }
+body.live #livechip { display: inline-flex; }
+body.live header label, body.live header a.nav { display: none; }
+body.streaming #speed, body.streaming #wholelbl { display: none; }
+.verdict.live { border-left-color: var(--text-secondary); }
 </style>
 </head>
 <body class="viz-root">
 <header>
-  <span class="title">SITL replay · <span id="btitle"></span></span>
-  <label>task <select id="fgroup"></select></label>
-  <label>θ <select id="ftheta"></select></label>
-  <label>run <select id="run"></select></label>
-  <label>compare with <select id="cmp"></select></label>
+  <a class="nav" href="overview.html" data-i18n="to_over"></a>
+  <span class="title"><span data-i18n="app"></span> · <span id="btitle"></span></span>
+  <span id="livechip"><i></i><span id="livetxt"></span></span>
+  <label><span data-i18n="f_task"></span> <select id="fgroup"></select></label>
+  <label><span data-i18n="f_theta"></span> <select id="ftheta"></select></label>
+  <label><span data-i18n="f_run"></span> <select id="run"></select></label>
+  <label><span data-i18n="f_cmp"></span> <select id="cmp"></select></label>
+  <span class="lang"><button data-lang="zh">中文</button><button data-lang="en">EN</button></span>
 </header>
 <div id="layout">
   <section id="view" class="panel">
     <canvas id="c3d"></canvas>
+    <div id="labels"></div>
+    <div id="nogl" data-i18n="nogl" hidden></div>
     <div id="viewbar">
-      <button data-view="3d" class="on">3D</button><button data-view="top">top</button>
-      <button data-view="south">from south</button><button data-view="east">from east</button>
-      <button id="follow">follow</button>
-      <select id="mscale" title="vehicle drawn larger than life"><option value="1">model ×1</option><option value="2" selected>model ×2</option><option value="4">model ×4</option></select>
+      <button data-view="3d" class="on">3D</button><button data-view="top" data-i18n="v_top"></button>
+      <button data-view="south" data-i18n="v_south"></button><button data-view="east" data-i18n="v_east"></button>
+      <button id="follow" data-i18n="v_follow"></button><button id="dark" data-i18n="v_dark" data-i18n-title="dark_tip"></button>
+      <select id="mscale" data-i18n-title="model_tip"><option value="1"></option><option value="2" selected></option><option value="4"></option></select>
     </div>
     <div id="readout"></div>
     <div id="legend"></div>
@@ -87,17 +146,19 @@ table.kv tr.over td { font-weight: 600; }
   <aside id="info" class="panel"></aside>
   <div id="bottom">
     <section id="timeline" class="panel">
-      <button id="play" title="space">play</button>
+      <button id="play" data-i18n-title="play_tip"></button>
       <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
       <input id="slider" type="range" min="0" max="1000" value="0">
       <span id="tlabel"></span>
-      <label style="color:var(--text-secondary)"><input id="whole" type="checkbox"> whole flight</label>
+      <label id="wholelbl" style="color:var(--text-secondary)" data-i18n-title="whole_tip"><input id="whole" type="checkbox"> <span data-i18n="whole"></span></label>
     </section>
     <section id="plots" class="panel"></section>
   </div>
 </div>
 <div id="tip"></div>
-<script src="index.js"></script>
+<script src="three.min.js"></script>     <!-- r159, the last build that is one plain script: works from file:// -->
+<script>/* a re-export writes index.js again under the same name: never take it from the cache */
+document.write('<script src="index.js?t=' + Date.now() + '"><\/script>');</script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -105,19 +166,90 @@ const css = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 const C = {truth: css("--truth"), ekf: css("--ekf"), cmp: css("--cmp"), ref: css("--ref"), ink: css("--text-primary"),
            ink2: css("--text-secondary"), muted: css("--text-muted"), grid: css("--line"), grid2: css("--line-2"), surf: css("--surface-1")};
 const DPR = window.devicePixelRatio || 1;
-const IDX = window.REPLAY_INDEX;
+const IDX = window.REPLAY_INDEX, LIVE = window.REPLAY_LIVE || null;     // LIVE: the page is served by tools/live_server.py
 const ARM = 0.225, PROP = 0.127;            // SAKR3: centre-to-motor [m], 10 in prop radius [m]
 
+// ------------------------------------------------------------------ language
+// Page text in both languages. What a run says about itself (task, verdict, requirements, metric names,
+// events) comes ready-made from analysis/labels.py as {zh, en} objects; tr() picks the language.
+const TXT = {
+  zh: {app: "仿真飞行回放", to_over: "← 批次总览", runs: "次飞行", f_task: "任务", f_theta: "机体", f_run: "飞行", f_cmp: "对比", all: "全部", none: "无",
+       v_top: "俯视", v_south: "从南看", v_east: "从东看", v_follow: "跟随", v_dark: "深色场景", dark_tip: "3D 场景用深色或浅色（截图放进文档时用浅色）", model: "机体放大", model_tip: "把机体画得比实际大，便于看清姿态",
+       play: "播放", pause: "暂停", play_tip: "空格键", whole: "含起飞和降落", whole_tip: "时间轴扩展到整次飞行（起飞、外环、降落）",
+       thrust: "推力", seed: "种子", flow: "光流",
+       st_pass: "通过", st_fail: "未达标", st_trip: "提前中止", st_error: "出错",
+       lg_truth: "真实轨迹", lg_ref: "参考轨迹", lg_ekf: "EKF 估计", lg_cmp: "对比", lg_help: "拖动旋转 · Shift 拖动平移 · 滚轮缩放 · 空格播放",
+       handover: "外环接管点", grid: "方格边长 1 m", east: "东", north: "北", wind: "风", push: "推",
+       ro_pos: (e, n, u) => `东 ${e}  北 ${n}  高 ${u} m`, ro_err: (h, v) => `偏离目标 水平 ${h}  垂直 ${v} m`,
+       ro_att: (a, b) => `倾角 ${a}°  推力 ${b}`, mode: "飞控模式",
+       p_e: "东向位置 [m]", p_n: "北向位置 [m]", p_u: "高度，相对接管点 [m]", p_err: "偏离目标 · 水平 [m]", p_errv: "偏离目标 · 垂直 [m]",
+       p_est: "EKF 估计与真实位置的水平差 [m]", p_tilt: "倾角 [°]：实际、指令", p_thr: "总推力指令（0–1）", band: "稳定带",
+       s_truth: "真实", s_ref: "参考", s_cmd: "指令", s_ekf: "EKF", s_cmp: "对比",
+       b_done: "飞完全程", b_notdone: "没有飞完全程", b_met: "达到要求", b_notmet: "没有达到要求", b_landed: "已降落", b_notlanded: "未确认降落",
+       h_req: (k, n) => `要求 · ${n} 项中 ${k} 项满足`, h_noreq: "要求", noreq: "这个场景没有设要求。", req_more: n => `另外 ${n} 项已满足`,
+       required: "要求", h_cond: "飞行条件", h_events: "事件（点击跳转）", no_events: "无",
+       h_all: n => `全部指标（${n} 项，按真实位置计算）`, raw: "显示原始字段名", run_id: "运行编号", yaml_desc: "场景文件里的说明（原文）",
+       live_title: "实时飞行", chip_on: "实时", chip_wait: "已连接，等待飞行", chip_end: "飞行结束", chip_off: "未连接，正在重连…", chip_final: "已结束 · 这次飞行的回放",
+       live_head: "● 实时", live_back: "回到实时", lg_live: "EKF 估计（实时位置）",
+       ph_wait: "等待飞行开始", ph_wait_d: "在 WSL 里运行 python runner/fly_live.py <场景文件>，这里会马上开始显示。",
+       ph_takeoff: a => `飞控启动并起飞，爬升到 ${a} m`, ph_loop: "外环控制中", ph_loop_d: (t, T) => `外环时间 ${t} / ${T} s`,
+       ph_after: "外环已结束，等待落地", ph_landed: "已落地，正在从日志计算真实轨迹和指标…", ph_done_err: "飞行结束，但没有生成这次飞行的回放",
+       live_note: "实时画面是飞控自己的位置估计（EKF，橙色）。真实轨迹和各项指标要等落地后从日志算出，届时本页自动换成这次飞行的回放。",
+       old: "这个文件是旧版导出的，没有显示名称。重新运行 analysis/replay.py 导出即可。", nodata: "没有找到数据文件",
+       nogl: "3D 视图无法显示：浏览器没有 WebGL，或这个页面旁边缺少 three.min.js（重新运行 analysis/replay.py 导出即可）。时间轴、曲线和右侧结果不受影响。",
+       noindex: "这个页面旁边没有 index.js。先用 python analysis/replay.py results/<批次> 导出，再打开它生成的 index.html。"},
+  en: {app: "SITL flight replay", to_over: "← batch overview", runs: "runs", f_task: "task", f_theta: "vehicle", f_run: "run", f_cmp: "compare with", all: "all", none: "none",
+       v_top: "top", v_south: "from south", v_east: "from east", v_follow: "follow", v_dark: "dark scene", dark_tip: "dark or light 3D scene (light for figures in a document)", model: "model", model_tip: "vehicle drawn larger than life",
+       play: "play", pause: "pause", play_tip: "space", whole: "whole flight", whole_tip: "time axis over takeoff, outer loop and landing",
+       thrust: "thrust", seed: "seed", flow: "flow",
+       st_pass: "passed", st_fail: "requirements not met", st_trip: "stopped early", st_error: "failed",
+       lg_truth: "true path", lg_ref: "reference", lg_ekf: "EKF estimate", lg_cmp: "comparison", lg_help: "drag: rotate · shift-drag: pan · wheel: zoom · space: play",
+       handover: "handover", grid: "1 m squares", east: "E", north: "N", wind: "wind", push: "push",
+       ro_pos: (e, n, u) => `E ${e}  N ${n}  up ${u} m`, ro_err: (h, v) => `error h ${h}  v ${v} m`,
+       ro_att: (a, b) => `tilt ${a}°  thrust ${b}`, mode: "mode",
+       p_e: "east [m]", p_n: "north [m]", p_u: "up, from the handover point [m]", p_err: "error to reference: horizontal [m]", p_errv: "error to reference: vertical [m]",
+       p_est: "EKF − true, horizontal [m]", p_tilt: "tilt [°]: true, commanded", p_thr: "collective thrust command (0–1)", band: "band",
+       s_truth: "true", s_ref: "reference", s_cmd: "command", s_ekf: "EKF", s_cmp: "comparison",
+       b_done: "flew the whole run", b_notdone: "did not fly the whole run", b_met: "requirements met", b_notmet: "requirements not met", b_landed: "landed", b_notlanded: "landing not confirmed",
+       h_req: (k, n) => `Requirements · ${k} of ${n} met`, h_noreq: "Requirements", noreq: "This scenario sets no requirements.", req_more: n => `${n} more are met`,
+       required: "required", h_cond: "Conditions", h_events: "Events (click to jump)", no_events: "none",
+       h_all: n => `All metrics (${n}, on true position)`, raw: "show raw field names", run_id: "run id", yaml_desc: "description in the scenario file",
+       live_title: "live flight", chip_on: "live", chip_wait: "connected, waiting for a flight", chip_end: "flight over", chip_off: "not connected, retrying…", chip_final: "finished · replay of this flight",
+       live_head: "● live", live_back: "back to live", lg_live: "EKF estimate (live position)",
+       ph_wait: "Waiting for a flight", ph_wait_d: "Run python runner/fly_live.py <scenario> in WSL and it shows up here.",
+       ph_takeoff: a => `FC starting and taking off to ${a} m`, ph_loop: "Outer loop in control", ph_loop_d: (t, T) => `outer-loop time ${t} / ${T} s`,
+       ph_after: "Outer loop has ended, waiting for the landing", ph_landed: "Landed; computing the true path and the metrics from the logs…", ph_done_err: "The flight is over, but no replay of it was made",
+       live_note: "Live is the FC's own position estimate (EKF, orange). The true path and the metrics come from the logs after the landing; this page then turns into the replay of this flight.",
+       old: "This file was exported by an older version and has no display names. Export again with analysis/replay.py.", nodata: "no data file for",
+       nogl: "The 3D view cannot be shown: this browser has no WebGL, or three.min.js is missing next to this page (export again with analysis/replay.py). The timeline, the plots and the result panel work as usual.",
+       noindex: "No index.js next to this page. Export runs with python analysis/replay.py results/<batch> and open the index.html it writes."},
+};
+const store = {get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }};
+let LANG = store.get("replay.lang") === "en" ? "en" : "zh";
+const tx = (k, ...a) => { const v = TXT[LANG][k] ?? TXT.en[k] ?? k; return typeof v === "function" ? v(...a) : v; };
+const tr = v => (v && typeof v === "object") ? (v[LANG] ?? v.en ?? "") : (v ?? "");      // {zh, en} from the export, or plain text
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
 // ------------------------------------------------------------------ data loading
+// A run is named by its id, or "<batch>/<id>" for a run of another batch exported next to this one
+// (results/<batch>/replay/, as the comparison page links it). Data files are keyed by the script that
+// loaded them, since two batches have the same run ids.
 const cache = {}, waiters = {};
-window.REPLAY_LOADED = d => { prep(d); cache[d.id] = d; (waiters[d.id] || []).forEach(f => f(d)); delete waiters[d.id]; };
-function load(id) {
-  if (cache[id]) return Promise.resolve(cache[id]);
+const extBatch = ref => ref.includes("/") ? ref.slice(0, ref.lastIndexOf("/")) : null;
+const refId = ref => ref.slice(ref.lastIndexOf("/") + 1);
+window.REPLAY_LOADED = d => {
+  const key = (document.currentScript && document.currentScript.dataset.ref) || d.id;
+  prep(d); d._ref = key; d._batch = extBatch(key); cache[key] = d; (waiters[key] || []).forEach(f => f(d)); delete waiters[key];
+};
+function load(ref) {
+  if (cache[ref]) return Promise.resolve(cache[ref]);
   return new Promise((res, rej) => {
-    (waiters[id] = waiters[id] || []).push(res);
-    const s = document.createElement("script");
-    s.src = "data/" + encodeURIComponent(id) + ".js";
-    s.onerror = () => rej(new Error("no data file for " + id));
+    (waiters[ref] = waiters[ref] || []).push(res);
+    const s = document.createElement("script"), b = extBatch(ref), id = refId(ref);
+    s.dataset.ref = ref;
+    s.src = (b ? "../../" + b.split("/").map(encodeURIComponent).join("/") + "/replay/data/" : "data/") + encodeURIComponent(id) + ".js" +
+      (b ? "?t=" + Date.now() : IDX.stamp ? "?v=" + IDX.stamp : "");     // a new export is a new URL
+    s.onerror = () => rej(new Error(tx("nodata") + " " + ref));
     document.head.appendChild(s);
   });
 }
@@ -152,6 +284,10 @@ function at(ts, vs, t, ang) {
   return a + (b - a) * Math.max(0, Math.min(1, (t - ts[i]) / (ts[i + 1] - ts[i])));
 }
 function pose(d, t) {
+  if (d.live) {                              // live: the EKF estimate is all there is
+    const E = d.est; if (!E.t.length) return null;
+    return {x: at(E.t, E.x, t), y: at(E.t, E.y, t), z: at(E.t, E.z, t), roll: at(E.t, E.roll, t, 1), pitch: at(E.t, E.pitch, t, 1), yaw: at(E.t, E.yaw, t, 1)};
+  }
   const L = d.loop, F = d.flight;
   const src = (L && L.x && t >= L.t[0] && t <= L.t[L.t.length - 1]) ? L : (F || (L && L.x ? L : null));
   if (!src) return null;
@@ -161,66 +297,54 @@ function pose(d, t) {
 
 // ------------------------------------------------------------------ state
 const S = {d: null, c: null, t: 0, t0: 0, t1: 1, playing: false, speed: 1, whole: false,
-           cam: {az: 205, el: 28, dist: 9, tx: 0, ty: 0, tz: 0}, view: "3d", follow: false, mscale: 2};
+           cam: {az: 205, el: 28, dist: 9, tx: 0, ty: 0, tz: 0}, view: "3d", follow: false, mscale: 2, dark: store.get("replay.scene") !== "light",
+           raw: !!store.get("replay.raw"), allOpen: false,
+           head: true, autoCam: false};     // live: the time stays at the newest sample; the 3D camera frames the flight by itself
 
 function windowRange() {
   const d = S.d, L = d.loop, F = d.flight;
+  if (d.live) return [S.t0, S.t1];           // kept by liveState(): everything received so far
   if (S.whole && F) return [F.t[0], F.t[F.t.length - 1]];
   if (L && L.t.length) return [L.t[0], L.t[L.t.length - 1]];
   return F ? [F.t[0], F.t[F.t.length - 1]] : [0, 1];
 }
 
-// ------------------------------------------------------------------ 3D
-const c3 = $("#c3d"), g3 = c3.getContext("2d");
-function fit3d() { const r = c3.getBoundingClientRect(); c3.width = r.width * DPR; c3.height = r.height * DPR; }
+// ------------------------------------------------------------------ 3D (WebGL, three.js)
+// The scene is in the data frame: east / north / up [m], z up. The vehicle is a model of the SAKR3 in
+// body FRD, placed with the rotation b2w() defines. Paths are unlit tubes, so they keep the colours of
+// the plots; the floor is a checker of 1 m squares and carries the vehicle's shadow (light almost
+// overhead, so the shadow is close to the ground position).
+const c3 = $("#c3d"), LEG = 0.07, TUBE_K = 6;
+const PAL = {      // dark: the series colours stepped for a dark surface (>= 3:1 on the floor)
+  dark: {sky: "#070d17", horizon: "#1a2b3f", floorA: "#22364c", floorB: "#192a3c", body: "#c9ced6",
+         truth: "#3987e5", ekf: "#d95926", cmp: "#199e70", ref: "#c3c2b7", ink: "#f0efec", dim: "#898781"},
+  light: {sky: "#b9cde3", horizon: "#eef0f1", floorA: "#fbfbfa", floorB: "#e7e5df", body: "#33363b",
+          truth: C.truth, ekf: C.ekf, cmp: C.cmp, ref: C.ref, ink: C.ink, dim: C.muted},
+};
+const P3 = () => PAL[S.dark ? "dark" : "light"];
+const norm = v => { const n = Math.hypot(v[0], v[1], v[2]); return [v[0] / n, v[1] / n, v[2] / n]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const G = {w: 1, h: 1};                       // scene objects
+const GL = (() => {
+  try {
+    if (!window.THREE) throw new Error("three.min.js not loaded");
+    THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+    const R = new THREE.WebGLRenderer({canvas: c3, antialias: true});
+    R.setPixelRatio(DPR); R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
+    return {R, scene: new THREE.Scene(), cam: new THREE.PerspectiveCamera(45, 1, 0.05, 1500), v: new THREE.Vector3(), m: new THREE.Matrix4()};
+  } catch (err) { console.warn("3D view:", err); c3.style.display = "none"; $("#nogl").hidden = false; return null; }
+})();
+function fit3d() {
+  const r = c3.getBoundingClientRect(); G.w = r.width; G.h = r.height;
+  if (!GL || !r.width || !r.height) return;
+  GL.R.setSize(r.width, r.height, false); GL.cam.aspect = r.width / r.height; GL.cam.updateProjectionMatrix();
+}
 function camBasis() {
   const k = S.cam, az = k.az * Math.PI / 180, el = k.el * Math.PI / 180;
   const pos = [k.tx + k.dist * Math.cos(el) * Math.sin(az), k.ty + k.dist * Math.cos(el) * Math.cos(az), k.tz + k.dist * Math.sin(el)];
-  let f = norm([k.tx - pos[0], k.ty - pos[1], k.tz - pos[2]]);
+  const f = norm([k.tx - pos[0], k.ty - pos[1], k.tz - pos[2]]);
   let r = norm([f[1], -f[0], 0]); if (!isFinite(r[0])) r = [1, 0, 0];
-  const u = cross(r, f);
-  return {pos, f, r, u, F: (c3.height / 2) / Math.tan(22.5 * Math.PI / 180)};
-}
-const norm = v => { const n = Math.hypot(v[0], v[1], v[2]); return [v[0] / n, v[1] / n, v[2] / n]; };
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-function proj(B, p) {
-  const v = [p[0] - B.pos[0], p[1] - B.pos[1], p[2] - B.pos[2]];
-  const zc = v[0] * B.f[0] + v[1] * B.f[1] + v[2] * B.f[2];
-  if (zc < 0.05) return null;
-  return [c3.width / 2 + (v[0] * B.r[0] + v[1] * B.r[1] + v[2] * B.r[2]) / zc * B.F,
-          c3.height / 2 - (v[0] * B.u[0] + v[1] * B.u[1] + v[2] * B.u[2]) / zc * B.F];
-}
-function line3(B, xs, ys, zs, color, width, dash, alpha, tmax, ts) {
-  g3.save(); g3.strokeStyle = color; g3.lineWidth = width * DPR; g3.globalAlpha = alpha ?? 1;
-  g3.setLineDash(dash ? dash.map(v => v * DPR) : []); g3.lineJoin = "round"; g3.beginPath();
-  let pen = false;
-  for (let i = 0; i < xs.length; i++) {
-    if (tmax != null && ts[i] > tmax) break;
-    const q = (xs[i] == null || ys[i] == null || zs[i] == null) ? null : proj(B, [xs[i], ys[i], zs[i]]);
-    if (!q) { pen = false; continue; }
-    if (pen) g3.lineTo(q[0], q[1]); else { g3.moveTo(q[0], q[1]); pen = true; }
-  }
-  g3.stroke(); g3.restore();
-}
-function seg3(B, a, b, color, width, dash) {
-  const p = proj(B, a), q = proj(B, b); if (!p || !q) return;
-  g3.save(); g3.strokeStyle = color; g3.lineWidth = width * DPR; g3.setLineDash(dash ? dash.map(v => v * DPR) : []);
-  g3.beginPath(); g3.moveTo(p[0], p[1]); g3.lineTo(q[0], q[1]); g3.stroke(); g3.restore();
-}
-function text3(B, p, s, color, align) {
-  const q = proj(B, p); if (!q) return;
-  g3.save(); g3.fillStyle = color; g3.font = `${11 * DPR}px system-ui, sans-serif`; g3.textAlign = align || "left";
-  g3.fillText(s, q[0], q[1]); g3.restore();
-}
-function arrow3(B, from, vec, color, label) {
-  const to = [from[0] + vec[0], from[1] + vec[1], from[2] + vec[2]];
-  seg3(B, from, to, color, 2);
-  const p = proj(B, from), q = proj(B, to); if (!p || !q) return;
-  const a = Math.atan2(q[1] - p[1], q[0] - p[0]), h = 8 * DPR;
-  g3.save(); g3.fillStyle = color; g3.beginPath(); g3.moveTo(q[0], q[1]);
-  g3.lineTo(q[0] - h * Math.cos(a - 0.4), q[1] - h * Math.sin(a - 0.4)); g3.lineTo(q[0] - h * Math.cos(a + 0.4), q[1] - h * Math.sin(a + 0.4));
-  g3.closePath(); g3.fill(); g3.restore();
-  if (label) text3(B, to, " " + label, color);
+  return {pos, f, r, u: cross(r, f)};
 }
 // body FRD -> ENU, rotation Rz(yaw) Ry(pitch) Rx(roll) (ArduPilot / MAVLink Euler, NED)
 function b2w(v, P, sc) {
@@ -231,76 +355,284 @@ function b2w(v, P, sc) {
   const n = x2 * Math.cos(y) - y2 * Math.sin(y), e = x2 * Math.sin(y) + y2 * Math.cos(y), dn = z2;
   return [P.x + e, P.y + n, P.z - dn];
 }
-function vehicle(B, P, color, ghost) {
-  const sc = S.mscale, g = S.d.ground_z;
-  if (!ghost) {          // shadow and drop line to the floor
-    seg3(B, [P.x, P.y, P.z], [P.x, P.y, g], C.grid2, 1, [3, 3]);
-    const s = proj(B, [P.x, P.y, g]); if (s) { g3.save(); g3.fillStyle = C.grid2; g3.beginPath(); g3.arc(s[0], s[1], 3 * DPR, 0, 7); g3.fill(); g3.restore(); }
+// A path as a tube: one ring of TUBE_K vertices per sample and TUBE_K * 6 indices per segment, in sample
+// order, so "the path up to now" is a draw range. A sample without a value breaks the tube; mask[i] = false
+// leaves segment i -> i + 1 out (dashes).
+function tube(xs, ys, zs, r, mask) {
+  const n = xs ? xs.length : 0, geo = new THREE.BufferGeometry(), K = TUBE_K;
+  const ok = i => xs[i] != null && ys[i] != null && zs[i] != null;
+  let last = null;
+  for (let i = 0; i < n && !last; i++) if (ok(i)) last = [xs[i], ys[i], zs[i]];
+  if (n < 2 || !last) return geo;
+  const pos = new Float32Array(n * K * 3), ind = new Uint32Array((n - 1) * K * 6);
+  let T = [1, 0, 0], N = [0, 0, 1];
+  for (let i = 0; i < n; i++) {
+    if (ok(i)) {
+      last = [xs[i], ys[i], zs[i]];
+      const a = Math.max(0, i - 2), b = Math.min(n - 1, i + 2);
+      if (ok(a) && ok(b)) { const d = [xs[b] - xs[a], ys[b] - ys[a], zs[b] - zs[a]], m = Math.hypot(d[0], d[1], d[2]); if (m > 1e-4) T = [d[0] / m, d[1] / m, d[2] / m]; }
+    }
+    const k = N[0] * T[0] + N[1] * T[1] + N[2] * T[2];             // carry the ring's normal along the path
+    let Nn = [N[0] - k * T[0], N[1] - k * T[1], N[2] - k * T[2]];
+    if (Math.hypot(Nn[0], Nn[1], Nn[2]) < 1e-3) Nn = cross(T, Math.abs(T[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]);
+    N = norm(Nn);
+    const Bn = cross(T, N);
+    for (let j = 0; j < K; j++) {
+      const q = j / K * 2 * Math.PI, c = Math.cos(q) * r, s = Math.sin(q) * r, o = (i * K + j) * 3;
+      pos[o] = last[0] + c * N[0] + s * Bn[0]; pos[o + 1] = last[1] + c * N[1] + s * Bn[1]; pos[o + 2] = last[2] + c * N[2] + s * Bn[2];
+    }
+    if (i < n - 1 && ok(i) && ok(i + 1) && (!mask || mask[i]))
+      for (let j = 0; j < K; j++) { const a = i * K + j, b = i * K + (j + 1) % K; ind.set([a, b, a + K, b, b + K, a + K], (i * K + j) * 6); }
   }
-  const c = b2w([0, 0, 0], P, sc);
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3)); geo.setIndex(new THREE.BufferAttribute(ind, 1));
+  return geo;
+}
+// a polyline resampled along its length, with the on / off pattern of a dashed line
+function dashed(xs, ys, zs, on, off) {
+  const px = [], py = [], pz = [], mask = [], step = on / 3, per = on + off;
+  let s = 0, prev = null;
+  for (let i = 0; i < xs.length; i++) {
+    if (xs[i] == null || ys[i] == null || zs[i] == null) continue;
+    const p = [xs[i], ys[i], zs[i]];
+    if (prev) {
+      const len = Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]);
+      if (len < 1e-6) continue;
+      const m = Math.ceil(len / step);
+      for (let k = 1; k <= m; k++) {
+        const f = k / m; mask.push((s + len * (k - 0.5) / m) % per < on);
+        px.push(prev[0] + f * (p[0] - prev[0])); py.push(prev[1] + f * (p[1] - prev[1])); pz.push(prev[2] + f * (p[2] - prev[2]));
+      }
+      s += len;
+    } else { px.push(p[0]); py.push(p[1]); pz.push(p[2]); }
+    prev = p;
+  }
+  return [px, py, pz, mask];
+}
+// A tube that grows with its arrays (live): the layout of tube(), filled sample by sample; only the new
+// part goes to the GPU.
+function liveTube(r, cap, xs, ys, zs) {
+  const K = TUBE_K, geo = new THREE.BufferGeometry();
+  const pos = new THREE.BufferAttribute(new Float32Array(cap * K * 3), 3), ind = new THREE.BufferAttribute(new Uint32Array((cap - 1) * K * 6), 1);
+  pos.setUsage(THREE.DynamicDrawUsage); ind.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute("position", pos); geo.setIndex(ind); geo.setDrawRange(0, 0);
+  let n = 0, T = [1, 0, 0], N = [0, 0, 1];
+  return {geo, get n() { return n; }, sync() {
+    const end = Math.min(xs.length, cap), first = n; if (end <= n) return;
+    for (; n < end; n++) {
+      const a = Math.max(0, n - 3), d = [xs[n] - xs[a], ys[n] - ys[a], zs[n] - zs[a]], m = Math.hypot(d[0], d[1], d[2]);
+      if (m > 1e-3) T = [d[0] / m, d[1] / m, d[2] / m];
+      const k = N[0] * T[0] + N[1] * T[1] + N[2] * T[2];
+      let Nn = [N[0] - k * T[0], N[1] - k * T[1], N[2] - k * T[2]];
+      if (Math.hypot(Nn[0], Nn[1], Nn[2]) < 1e-3) Nn = cross(T, Math.abs(T[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]);
+      N = norm(Nn);
+      const Bn = cross(T, N);
+      for (let j = 0; j < K; j++) {
+        const q = j / K * 2 * Math.PI, c = Math.cos(q) * r, s = Math.sin(q) * r, o = (n * K + j) * 3;
+        pos.array[o] = xs[n] + c * N[0] + s * Bn[0]; pos.array[o + 1] = ys[n] + c * N[1] + s * Bn[1]; pos.array[o + 2] = zs[n] + c * N[2] + s * Bn[2];
+      }
+      if (n > 0) for (let j = 0; j < K; j++) { const p = (n - 1) * K + j, q = (n - 1) * K + (j + 1) % K; ind.array.set([p, q, p + K, q, q + K, p + K], p * 6); }
+    }
+    pos.addUpdateRange(first * K * 3, (n - first) * K * 3); pos.needsUpdate = true;
+    if (n > 1) { const s0 = Math.max(0, first - 1); ind.addUpdateRange(s0 * K * 6, (n - 1 - s0) * K * 6); ind.needsUpdate = true; }
+  }};
+}
+// The SAKR3 in body FRD [m] (x forward, y right, z down): two plates, battery, X arms, motors, 10 in
+// props (blades and a translucent disc), legs. The battery, the nose and the front discs carry the run's
+// colour, so heading reads at a glance. ghost: the comparison run's vehicle, translucent.
+function buildVehicle(ghost) {
+  const root = new THREE.Group(), v = {root, accent: [], body: [], discF: [], discR: [], spin: []};
+  const std = (list, o) => { const m = new THREE.MeshStandardMaterial(Object.assign({roughness: 0.5, metalness: 0.15, transparent: ghost, opacity: ghost ? 0.5 : 1}, o)); if (list) list.push(m); return m; };
+  const disc = list => { const m = new THREE.MeshBasicMaterial({transparent: true, opacity: ghost ? 0.14 : 0.22, side: THREE.DoubleSide, depthWrite: false}); list.push(m); return m; };
+  const mBody = std(v.body), mAcc = std(v.accent), mMetal = std(null, {color: 0x9097a0, metalness: 0.7, roughness: 0.3}), mDark = std(null, {color: 0x17191c});
+  const mF = disc(v.discF), mR = disc(v.discR);
+  const add = (geo, mat, x, y, z, par) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = !ghost; (par || root).add(m); return m; };
+  add(new THREE.BoxGeometry(0.19, 0.075, 0.006), mBody, 0, 0, 0.010);
+  add(new THREE.BoxGeometry(0.16, 0.065, 0.006), mBody, 0, 0, -0.026);
+  add(new THREE.BoxGeometry(0.06, 0.05, 0.03), mDark, 0.01, 0, -0.008);
+  add(new THREE.BoxGeometry(0.115, 0.042, 0.032), mAcc, -0.012, 0, -0.045);
+  add(new THREE.ConeGeometry(0.02, 0.055, 20), mAcc, 0.118, 0, -0.008).rotation.z = -Math.PI / 2;
   for (const ang of [45, 135, 225, 315]) {
-    const a = ang * Math.PI / 180, m = [ARM * Math.cos(a), ARM * Math.sin(a), 0];
-    seg3(B, c, b2w(m, P, sc), ghost ? color : C.ink, ghost ? 1.5 : 2.2);
-    const pts = [];
-    for (let k = 0; k <= 20; k++) { const q = k / 20 * 2 * Math.PI; pts.push(b2w([m[0] + PROP * Math.cos(q), m[1] + PROP * Math.sin(q), -0.02], P, sc)); }
-    const front = ang === 45 || ang === 315;
-    g3.save(); g3.beginPath(); let pen = false;
-    for (const w of pts) { const q = proj(B, w); if (!q) { pen = false; continue; } if (pen) g3.lineTo(q[0], q[1]); else { g3.moveTo(q[0], q[1]); pen = true; } }
-    g3.strokeStyle = ghost ? color : (front ? color : C.ink2); g3.lineWidth = (front ? 2 : 1.3) * DPR;
-    if (front && !ghost) { g3.fillStyle = color; g3.globalAlpha = 0.25; g3.fill(); g3.globalAlpha = 1; }
-    g3.stroke(); g3.restore();
+    const a = ang * Math.PI / 180, mx = ARM * Math.cos(a), my = ARM * Math.sin(a), front = ang === 45 || ang === 315;
+    add(new THREE.BoxGeometry(ARM, 0.024, 0.012), mBody, mx / 2, my / 2, -0.008).rotation.z = a;
+    add(new THREE.CylinderGeometry(0.019, 0.019, 0.03, 20), mMetal, mx, my, -0.024).rotation.x = Math.PI / 2;
+    add(new THREE.CylinderGeometry(0.005, 0.005, LEG - 0.012, 8), mDark, mx * 0.5, my * 0.5, (LEG + 0.012) / 2).rotation.x = Math.PI / 2;
+    const hub = new THREE.Group(); hub.position.set(mx, my, -0.042); root.add(hub);
+    add(new THREE.BoxGeometry(2 * PROP, 0.022, 0.004), mDark, 0, 0, 0, hub);
+    v.spin.push([hub, ang === 45 || ang === 225 ? -1 : 1]);        // quad X: front-right and rear-left turn counter-clockwise
+    add(new THREE.CircleGeometry(PROP, 48), front ? mF : mR, mx, my, -0.045).castShadow = false;
   }
-  seg3(B, c, b2w([ARM * 1.25, 0, 0], P, sc), color, 2);         // heading tick
+  return v;
+}
+function placeVehicle(v, P) {
+  v.root.visible = !!P; if (!P) return;
+  const o = {x: 0, y: 0, z: 0, roll: P.roll || 0, pitch: P.pitch || 0, yaw: P.yaw || 0}, V3 = THREE.Vector3;
+  GL.m.makeBasis(new V3(...b2w([1, 0, 0], o, 1)), new V3(...b2w([0, 1, 0], o, 1)), new V3(...b2w([0, 0, 1], o, 1)));
+  v.root.quaternion.setFromRotationMatrix(GL.m); v.root.scale.setScalar(S.mscale);
+  v.root.position.set(P.x, P.y, P.z + LEG * S.mscale);            // the position is where the legs stand
+  for (const [hub, dir] of v.spin) hub.rotation.z = dir * S.t * 14.5;
+}
+function makeArrow() {
+  const a = new THREE.Group(), sh = new THREE.CylinderGeometry(1, 1, 1, 12), hd = new THREE.ConeGeometry(1, 1, 16);
+  sh.translate(0, 0.5, 0); hd.translate(0, 0.5, 0);
+  a.add(new THREE.Mesh(sh, G.mat.ink), new THREE.Mesh(hd, G.mat.ink)); a.visible = false; GL.scene.add(a); return a;
+}
+function setArrow(a, from, vec, thick) {
+  const len = Math.hypot(vec[0], vec[1], vec[2]), head = Math.min(len * 0.4, thick * 7);
+  a.position.set(from[0], from[1], from[2]);
+  a.quaternion.setFromUnitVectors(GL.v.set(0, 1, 0), new THREE.Vector3(vec[0] / len, vec[1] / len, vec[2] / len));
+  a.children[0].scale.set(thick, len - head, thick); a.children[1].scale.set(thick * 2.8, head, thick * 2.8); a.children[1].position.y = len - head;
+  a.visible = true;
+}
+function makeLine() {                         // a dashed line between two points that move
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3)); g.setAttribute("lineDistance", new THREE.BufferAttribute(new Float32Array(2), 1));
+  const l = new THREE.Line(g, G.mat.dash); l.frustumCulled = false; GL.scene.add(l); return l;
+}
+function setLine(l, a, b) {
+  const p = l.geometry.attributes.position, d = l.geometry.attributes.lineDistance;
+  p.setXYZ(0, a[0], a[1], a[2]); p.setXYZ(1, b[0], b[1], b[2]); p.needsUpdate = true;
+  d.setX(1, Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])); d.needsUpdate = true;
+}
+// text in the scene: HTML over the canvas, placed by projecting the point
+const lbls = {}, lblUsed = new Set();
+function lbl(key, p, text) {
+  let el = lbls[key]; if (!el) { el = lbls[key] = document.createElement("div"); el.className = "l3"; $("#labels").append(el); }
+  const v = GL.v.set(p[0], p[1], p[2]).project(GL.cam);
+  if (v.z > 1 || v.z < -1 || Math.abs(v.x) > 1.05 || Math.abs(v.y) > 1.05) return;
+  el.textContent = text; el.style.display = "block"; lblUsed.add(key);
+  el.style.transform = `translate(${((v.x + 1) / 2 * G.w).toFixed(1)}px, ${((1 - v.y) / 2 * G.h).toFixed(1)}px) translate(7px, -50%)`;
+}
+function initScene() {
+  const {scene, R} = GL, basic = o => new THREE.MeshBasicMaterial(Object.assign({side: THREE.DoubleSide}, o));
+  scene.fog = new THREE.Fog(0, 20, 80);
+  G.sky = new THREE.Mesh(new THREE.SphereGeometry(600, 32, 24), new THREE.MeshBasicMaterial({vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false}));
+  G.sky.geometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array(G.sky.geometry.attributes.position.count * 3), 3));
+  G.sky.frustumCulled = false; G.sky.renderOrder = -1;
+  G.floorCv = document.createElement("canvas"); G.floorCv.width = G.floorCv.height = 128;
+  const tex = G.floorTex = new THREE.CanvasTexture(G.floorCv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(200, 200); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = R.capabilities.getMaxAnisotropy();
+  G.floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshLambertMaterial({map: tex, side: THREE.DoubleSide}));   // 2 x 2 squares per tile: 1 m squares, edges on whole metres
+  G.floor.receiveShadow = true;
+  G.hemi = new THREE.HemisphereLight(0xffffff, 0x9aa4b0, 1.0); G.hemi.position.set(0, 0, 1);
+  G.sun = new THREE.DirectionalLight(0xffffff, 2.2); G.sun.castShadow = true;                 // sun + sky on a level face = pi: the floor shows its own colour
+  G.sun.shadow.mapSize.set(2048, 2048); G.sun.shadow.bias = -0.0004; G.sun.shadow.normalBias = 0.02;
+  scene.add(G.sky, G.floor, G.hemi, G.sun, G.sun.target);
+  G.mat = {truth: basic(), ekf: basic(), cmp: basic(), ref: basic(), ink: basic(), flight: basic({transparent: true, opacity: 0.35, depthWrite: false}),
+           dash: new THREE.LineDashedMaterial({dashSize: 0.07, gapSize: 0.07})};
+  G.veh = buildVehicle(false); G.ghost = buildVehicle(true); scene.add(G.veh.root, G.ghost.root);
+  G.drop = makeLine(); G.hand = makeLine();
+  G.wind = makeArrow(); G.push = makeArrow(); G.axE = makeArrow(); G.axN = makeArrow();
+  const cv = document.createElement("canvas"); cv.width = cv.height = 64;
+  const g = cv.getContext("2d"); g.strokeStyle = "#fff"; g.lineWidth = 5; g.beginPath(); g.arc(32, 32, 26, 0, 7); g.stroke();
+  G.ring = new THREE.Sprite(new THREE.SpriteMaterial({map: new THREE.CanvasTexture(cv), sizeAttenuation: false, depthTest: false, transparent: true}));   // where the reference is now
+  G.ring.scale.set(0.032, 0.032, 1); G.ring.visible = false; scene.add(G.ring);
+}
+function applyScene() {                       // colours of the scene, dark or light
+  const p = P3();
+  $("#view").classList.toggle("dark", S.dark); $("#dark").classList.toggle("on", S.dark);
+  if (!GL) return;
+  const top = new THREE.Color(p.sky), hor = new THREE.Color(p.horizon), c = new THREE.Color();
+  const pos = G.sky.geometry.attributes.position, col = G.sky.geometry.attributes.color;
+  for (let i = 0; i < pos.count; i++) { const k = Math.max(0, Math.min(1, pos.getZ(i) / 600 / 0.7)); c.copy(hor).lerp(top, k * k * (3 - 2 * k)); col.setXYZ(i, c.r, c.g, c.b); }
+  col.needsUpdate = true; GL.scene.fog.color.copy(hor);
+  const g = G.floorCv.getContext("2d");
+  g.fillStyle = p.floorA; g.fillRect(0, 0, 128, 128); g.fillStyle = p.floorB; g.fillRect(0, 0, 64, 64); g.fillRect(64, 64, 64, 64);
+  G.floorTex.needsUpdate = true;
+  for (const k of ["truth", "ekf", "cmp", "ref", "ink"]) G.mat[k].color.set(p[k]);
+  G.mat.flight.color.set(p.truth); G.mat.dash.color.set(p.dim); G.ring.material.color.set(p.ref);
+  for (const [v, key] of [[G.veh, S.d && S.d.live ? "ekf" : "truth"], [G.ghost, "cmp"]]) {   // live: the vehicle stands where the EKF says
+    for (const m of v.accent.concat(v.discF)) m.color.set(p[key]);
+    for (const m of v.body) m.color.set(p.body);
+    for (const m of v.discR) m.color.set(p.dim);
+  }
+}
+function build3d() {                          // what belongs to the opened run(s): its paths; then the stage for them
+  if (!GL) return;
+  if (G.run) { GL.scene.remove(G.run); G.run.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
+  const d = S.d, L = d.loop, F = d.flight, cL = S.c && S.c.loop, e = d._ext, grp = G.run = new THREE.Group();
+  const size = Math.max(e[1] - e[0], e[3] - e[2], 4), D0 = size * 1.2, r = Math.max(0.01, Math.min(0.08, D0 * 0.0028));
+  const mesh = (geo, mat, shadow) => { const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; m.castShadow = !!shadow; grp.add(m); return m; };
+  G.ekf = G.truth = G.cmpPath = G.live = null;
+  if (d.live) {                               // live: the EKF path grows; the reference is the plan of the whole loop
+    if (d.plan) { const [a, b, c, m] = dashed(d.plan.sx, d.plan.sy, d.plan.sz, D0 * 0.03, D0 * 0.02); mesh(tube(a, b, c, r * 0.5, m), G.mat.ref); }
+    G.live = liveTube(Math.max(r, 0.014), 30000, d.est.x, d.est.y, d.est.z); mesh(G.live.geo, G.mat.ekf, true); G.live.sync();
+  } else {
+    if (F) mesh(tube(F.x, F.y, F.z, r * 0.45), G.mat.flight);                                    // whole flight, faint
+    if (L) { const [a, b, c, m] = dashed(L.sx, L.sy, L.sz, D0 * 0.03, D0 * 0.02); mesh(tube(a, b, c, r * 0.5, m), G.mat.ref); }   // reference, whole loop
+    G.ekf = L ? mesh(tube(L.ex, L.ey, L.ez, r * 0.6), G.mat.ekf) : null;                           // EKF and truth: up to now
+    G.truth = L && L.x ? mesh(tube(L.x, L.y, L.z, r), G.mat.truth, true) : null;
+    G.cmpPath = cL && cL.x ? mesh(tube(cL.x, cL.y, cL.z, r * 0.8), G.mat.cmp) : null;
+  }
+  GL.scene.add(grp);
+  stage3d();
+}
+function stage3d() {                          // floor height, axes and shadow range for the extents as they are now
+  if (!GL || !G.run) return;
+  const d = S.d, L = d.loop, F = d.flight, g = d.ground_z, e = d._ext, size = Math.max(e[1] - e[0], e[3] - e[2], 4), D0 = size * 1.2;
+  G.floor.position.z = g;
+  setLine(G.hand, [0, 0, g], [0, 0, 0]);
+  G.ext = [Math.floor(e[0]) - 2, Math.ceil(e[1]) + 2, Math.floor(e[2]) - 2, Math.ceil(e[3]) + 2];
+  setArrow(G.axE, [G.ext[0], G.ext[2], g + 0.01], [1, 0, 0], D0 * 0.004); setArrow(G.axN, [G.ext[0], G.ext[2], g + 0.01], [0, 1, 0], D0 * 0.004);
+  let top = d.live ? Math.max(1, d._b[4] - g) : 1;
+  for (const s of [L && L.sz, L && L.z, F && F.z]) if (s) for (const z of s) if (z != null && z - g > top) top = z - g;
+  const cx = (e[0] + e[1]) / 2, cy = (e[2] + e[3]) / 2, half = size / 2 + 4 + 0.3 * top, sc = G.sun.shadow.camera;
+  G.sun.position.set(cx - 0.18 * 80, cy - 0.2 * 80, g + 80); G.sun.target.position.set(cx, cy, g); G.sun.target.updateMatrixWorld();
+  sc.left = sc.bottom = -half; sc.right = sc.top = half; sc.near = 1; sc.far = 200; sc.updateProjectionMatrix();
 }
 function draw3d() {
   const d = S.d; if (!d) return;
-  g3.clearRect(0, 0, c3.width, c3.height);
-  const P = pose(d, S.t);
+  let P = pose(d, S.t); if (P && (P.x == null || P.y == null || P.z == null)) P = null;
   if (S.follow && P) { S.cam.tx = P.x; S.cam.ty = P.y; S.cam.tz = P.z; }
-  const B = camBasis(), L = d.loop, F = d.flight, g = d.ground_z;
-  // floor grid, 1 m
-  const e0 = d._ext, ext = [Math.floor(e0[0]) - 2, Math.ceil(e0[1]) + 2, Math.floor(e0[2]) - 2, Math.ceil(e0[3]) + 2];
-  for (let x = ext[0]; x <= ext[1]; x++) seg3(B, [x, ext[2], g], [x, ext[3], g], x === 0 ? C.grid2 : C.grid, 1);
-  for (let y = ext[2]; y <= ext[3]; y++) seg3(B, [ext[0], y, g], [ext[1], y, g], y === 0 ? C.grid2 : C.grid, 1);
-  arrow3(B, [ext[0], ext[2], g], [1, 0, 0], C.ink2, "E"); arrow3(B, [ext[0], ext[2], g], [0, 1, 0], C.ink2, "N");
-  text3(B, [ext[1], ext[2], g], "  1 m grid", C.muted);
-  // handover point
-  seg3(B, [0, 0, g], [0, 0, 0], C.grid2, 1, [2, 4]); text3(B, [0, 0, 0], "  handover", C.muted);
-  if (F) line3(B, F.x, F.y, F.z, C.truth, 1, null, 0.25);                         // whole flight, faint
-  if (L) {
-    line3(B, L.sx, L.sy, L.sz, C.ref, 1.3, [5, 4], 0.9);                               // reference, whole loop
-    line3(B, L.ex, L.ey, L.ez, C.ekf, 1.3, null, 0.95, S.t, L.t);                      // EKF so far
-    if (L.x) line3(B, L.x, L.y, L.z, C.truth, 2.2, null, 1, S.t, L.t);                 // truth so far
-    const r = [at(L.t, L.sx, S.t), at(L.t, L.sy, S.t), at(L.t, L.sz, S.t)];
-    if (S.t >= L.t[0] && S.t <= L.t[L.t.length - 1]) { const q = proj(B, r); if (q) { g3.save(); g3.strokeStyle = C.ref; g3.lineWidth = 1.5 * DPR; g3.beginPath(); g3.arc(q[0], q[1], 6 * DPR, 0, 7); g3.stroke(); g3.restore(); } }
-  }
-  if (S.c) {
-    const cL = S.c.loop;
-    if (cL && cL.x) line3(B, cL.x, cL.y, cL.z, C.cmp, 1.8, null, 1, S.t, cL.t);
-    const cp = pose(S.c, S.t); if (cp) vehicle(B, cp, C.cmp, true);
-  }
+  readout(P);
+  if (!GL || !G.run) return;
+  const B = camBasis(), k = S.cam, L = d.loop, g = d.ground_z, thick = k.dist * 0.004;
+  GL.cam.position.set(B.pos[0], B.pos[1], B.pos[2]); GL.cam.up.set(0, 0, 1); GL.cam.lookAt(k.tx, k.ty, k.tz); GL.cam.updateMatrixWorld();
+  G.sky.position.copy(GL.cam.position);
+  GL.scene.fog.near = Math.max(15, k.dist * 2.5); GL.scene.fog.far = Math.max(70, k.dist * 12);
+  const upTo = (m, ts) => { if (m && ts.length) m.geometry.setDrawRange(0, (S.t >= ts[ts.length - 1] ? ts.length - 1 : idx(ts, S.t)) * TUBE_K * 6); };
+  if (L) { upTo(G.ekf, L.t); upTo(G.truth, L.t); }
+  if (G.cmpPath) upTo(G.cmpPath, S.c.loop.t);
+  if (G.live) { const E = d.est.t, n = G.live.n; G.live.geo.setDrawRange(0, Math.max(0, !E.length || S.t >= E[E.length - 1] ? n - 1 : Math.min(idx(E, S.t), n - 1)) * TUBE_K * 6); }
+  const inLoop = L && L.t.length && S.t >= L.t[0] && S.t <= L.t[L.t.length - 1];
+  G.ring.visible = !!inLoop; if (inLoop) G.ring.position.set(at(L.t, L.sx, S.t), at(L.t, L.sy, S.t), at(L.t, L.sz, S.t));
+  placeVehicle(G.veh, P);
+  let cp = S.c ? pose(S.c, S.t) : null; if (cp && (cp.x == null || cp.y == null || cp.z == null)) cp = null;
+  placeVehicle(G.ghost, cp);
+  G.drop.visible = !!P; G.wind.visible = G.push.visible = false;
+  G.hand.visible = !d.live || !!d.plan;                         // live: there is no handover point before the handover
+  if (G.hand.visible) lbl("hand", [0, 0, 0], tx("handover"));
+  lbl("east", [G.ext[0] + 1, G.ext[2], g], tx("east")); lbl("north", [G.ext[0], G.ext[2] + 1, g], tx("north"));
+  lbl("grid", [G.ext[1], G.ext[2], g], tx("grid"));
   if (P) {
-    vehicle(B, P, C.truth, false);
+    setLine(G.drop, [P.x, P.y, P.z], [P.x, P.y, g]);              // drop line to the floor
     // wind (air velocity) at the vehicle
-    const G = d.gusts, w = d.meta.wind;
+    const W = d.gusts, w = d.meta.wind, up = P.z + 0.45 + 0.22 * S.mscale;
     let wx = null, wy = null;
-    if (G && S.t >= G.t[0]) { wx = at(G.t, G.wx, S.t); wy = at(G.t, G.wy, S.t); }
+    if (W && S.t >= W.t[0]) { wx = at(W.t, W.wx, S.t); wy = at(W.t, W.wy, S.t); }
     else if (w && w.speed_ms > 0) { const a = w.dir_deg * Math.PI / 180; wx = -w.speed_ms * Math.sin(a); wy = -w.speed_ms * Math.cos(a); }
-    if (wx != null && Math.hypot(wx, wy) > 0.05) arrow3(B, [P.x, P.y, P.z + 0.9], [wx * 0.5, wy * 0.5, 0], C.ink2, `wind ${Math.hypot(wx, wy).toFixed(1)} m/s`);
+    if (wx != null && Math.hypot(wx, wy) > 0.05) {
+      setArrow(G.wind, [P.x, P.y, up], [wx * 0.5, wy * 0.5, 0], thick);
+      lbl("wind", [P.x + wx * 0.5, P.y + wy * 0.5, up], `${tx("wind")} ${Math.hypot(wx, wy).toFixed(1)} m/s`);
+    }
     for (const e of d.events) if (e.kind === "push" && S.t >= e.t && S.t <= e.t + Math.max(e.ms / 1000, 0.6)) {
-      const n = Math.hypot(...e.vec) || 1; arrow3(B, [P.x - e.vec[0] / n * 1.2, P.y - e.vec[1] / n * 1.2, P.z - e.vec[2] / n * 1.2], e.vec.map(v => v / n * 1.0), C.ink, "push");
+      const n = Math.hypot(...e.vec) || 1, u = e.vec.map(v => v / n), reach = 0.3 + 0.3 * S.mscale, c = [P.x, P.y, P.z + LEG * S.mscale];
+      setArrow(G.push, [c[0] - u[0] * (reach + 1), c[1] - u[1] * (reach + 1), c[2] - u[2] * (reach + 1)], u, thick * 1.4);   // 1 m long, ends at the vehicle
+      lbl("push", [c[0] - u[0] * (reach + 1), c[1] - u[1] * (reach + 1), c[2] - u[2] * (reach + 1)], tx("push"));
     }
   }
-  readout(P);
+  for (const key in lbls) if (!lblUsed.has(key)) lbls[key].style.display = "none";
+  lblUsed.clear();
+  GL.R.render(GL.scene, GL.cam);
 }
 function readout(P) {
   const d = S.d, L = d.loop; let s = `t ${S.t >= 0 ? " " : ""}${S.t.toFixed(2)} s`;
-  if (P) s += `\nE ${P.x.toFixed(2)}  N ${P.y.toFixed(2)}  up ${P.z.toFixed(2)} m`;
-  if (L && L.x && S.t >= L.t[0] && S.t <= L.t[L.t.length - 1]) {
-    s += `\nerror h ${at(L.t, L.eh, S.t).toFixed(3)}  v ${at(L.t, L.ev, S.t).toFixed(3)} m`;
-    s += `\ntilt ${at(L.t, L.tilt, S.t).toFixed(1)}°  thrust ${at(L.t, L.thrust, S.t).toFixed(3)}`;
+  const f = (v, n) => v == null ? "—" : v.toFixed(n);
+  if (P) s += "\n" + tx("ro_pos", P.x.toFixed(2), P.y.toFixed(2), P.z.toFixed(2));
+  if (L && L.t.length && (L.x || d.live) && S.t >= L.t[0] && S.t <= L.t[L.t.length - 1]) {      // live: against the EKF estimate
+    s += "\n" + tx("ro_err", f(at(L.t, L.x ? L.eh : L.leh, S.t), 3), f(at(L.t, L.x ? L.ev : L.lev, S.t), 3));
+    s += "\n" + tx("ro_att", f(at(L.t, L.x ? L.tilt : L.ltilt, S.t), 1), f(at(L.t, L.thrust, S.t), 3));
   }
-  const m = (d.modes || []).filter(x => x.t <= S.t).pop(); if (m) s += `\nmode ${m.mode}`;
+  const m = (d.modes || []).filter(x => x.t <= S.t).pop(); if (m) s += `\n${tx("mode")} ${m.mode}`;
   $("#readout").textContent = s;
 }
 function extents(d) {
@@ -310,12 +642,19 @@ function extents(d) {
   const pad = 1;
   return [Math.min(-1, ...xs) - pad, Math.max(1, ...xs) + pad, Math.min(-1, ...ys) - pad, Math.max(1, ...ys) + pad];
 }
+const mid = s => { let lo = Infinity, hi = -Infinity; for (const v of s) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; } return isFinite(lo) ? (lo + hi) / 2 : 0; };
+function frameTarget(d) {                     // where the views look: the middle of the extents at the height of the path (zc);
+  const e = d._ext, size = Math.max(e[1] - e[0], e[3] - e[2], 4);   // tz / dist: the 3D view, aimed below the path and far
+  const zc = d.live ? (d.plan ? mid(d.plan.sz) : d._b[4]) : d.loop ? mid(d.loop.sz) : 0;   // enough back for the floor under the vehicle, with its shadow
+  const h = Math.max(0, zc - d.ground_z);
+  return {tx: (e[0] + e[1]) / 2, ty: (e[2] + e[3]) / 2, zc, size, tz: zc - 0.3 * h, dist: Math.max(size * 1.2, 1.5 * h)};
+}
 function setView(v) {
   S.view = v; document.querySelectorAll("#viewbar button[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === v));
-  const e = S.d._ext, cx = (e[0] + e[1]) / 2, cy = (e[2] + e[3]) / 2, size = Math.max(e[1] - e[0], e[3] - e[2], 4);
-  const L = S.d.loop, zc = L ? (Math.max(...L.sz) + Math.min(...L.sz)) / 2 : 0;
-  Object.assign(S.cam, {tx: cx, ty: cy, tz: zc, dist: size * 1.2});
-  if (v === "3d") Object.assign(S.cam, {az: 205, el: 28});
+  const f = frameTarget(S.d);
+  Object.assign(S.cam, {tx: f.tx, ty: f.ty, tz: f.zc, dist: f.size * 1.2});
+  S.autoCam = false;
+  if (v === "3d") { Object.assign(S.cam, {az: 205, el: 28, tz: f.tz, dist: f.dist}); S.autoCam = !!S.d.live; }
   if (v === "top") Object.assign(S.cam, {az: 180, el: 89.5});
   if (v === "south") Object.assign(S.cam, {az: 180, el: 0.5});
   if (v === "east") Object.assign(S.cam, {az: 90, el: 0.5});
@@ -324,33 +663,44 @@ function setView(v) {
 let drag = null;
 c3.addEventListener("pointerdown", e => { drag = {x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey}; c3.setPointerCapture(e.pointerId); });
 c3.addEventListener("pointermove", e => {
-  if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+  if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; S.autoCam = false;
   if (drag.pan) { const B = camBasis(), k = S.cam.dist / 600; for (let i = 0; i < 3; i++) { const v = -dx * k * B.r[i] + dy * k * B.u[i]; if (i === 0) S.cam.tx += v; if (i === 1) S.cam.ty += v; if (i === 2) S.cam.tz += v; } }
-  else { S.cam.az = (S.cam.az + dx * 0.4) % 360; S.cam.el = Math.max(-5, Math.min(89.5, S.cam.el + dy * 0.3)); }
+  else { S.cam.az = (S.cam.az + dx * 0.4) % 360; S.cam.el = Math.max(0.5, Math.min(89.5, S.cam.el + dy * 0.3)); }   // the camera stays above the floor
   document.querySelectorAll("#viewbar button[data-view]").forEach(b => b.classList.remove("on")); draw3d();
 });
 c3.addEventListener("pointerup", () => drag = null);
 c3.addEventListener("contextmenu", e => e.preventDefault());
-c3.addEventListener("wheel", e => { e.preventDefault(); S.cam.dist = Math.max(1, Math.min(200, S.cam.dist * Math.exp(e.deltaY * 0.001))); draw3d(); }, {passive: false});
+c3.addEventListener("wheel", e => { e.preventDefault(); S.autoCam = false; S.cam.dist = Math.max(1, Math.min(200, S.cam.dist * Math.exp(e.deltaY * 0.001))); draw3d(); }, {passive: false});
 c3.addEventListener("dblclick", () => setView("3d"));
+if (GL) initScene();
 
 // ------------------------------------------------------------------ plots
 // Each plot: one quantity, one axis. Series colours keep their meaning everywhere:
 // blue = true state, grey dashed = reference / command, orange = EKF estimate, aqua = comparison run.
-const PLOTS = [
-  {key: "e", title: "east [m]", series: [["truth", "x"], ["ref", "sx"], ["ekf", "ex"]]},
-  {key: "n", title: "north [m]", series: [["truth", "y"], ["ref", "sy"], ["ekf", "ey"]]},
-  {key: "u", title: "up [m]", series: [["truth", "z"], ["ref", "sz"], ["ekf", "ez"]]},
-  {key: "err", title: "error to reference: horizontal [m]", series: [["truth", "eh"]], band: true},
-  {key: "errv", title: "error to reference: vertical [m]", series: [["truth", "ev"]], band: true},
-  {key: "est", title: "EKF − true, horizontal [m]", series: [["ekf", "kh"]]},
-  {key: "tilt", title: "tilt [°]: true, commanded", series: [["truth", "tilt"], ["ref", "ctilt"]]},
-  {key: "thr", title: "collective thrust command", series: [["ref", "thrust"]]},
+const PLOTS_REPLAY = [
+  {key: "e", series: [["truth", "x"], ["ref", "sx"], ["ekf", "ex"]]},           // titles: TXT.p_<key>
+  {key: "n", series: [["truth", "y"], ["ref", "sy"], ["ekf", "ey"]]},
+  {key: "u", series: [["truth", "z"], ["ref", "sz"], ["ekf", "ez"]]},
+  {key: "err", series: [["truth", "eh"]], band: true},
+  {key: "errv", series: [["truth", "ev"]], band: true},
+  {key: "est", series: [["ekf", "kh"]]},
+  {key: "tilt", series: [["truth", "tilt"], ["ref", "ctilt"]]},
+  {key: "thr", series: [["ref", "thrust"]]},
 ];
+const PLOTS_LIVE = [                          // live: no truth yet, so the estimate against the reference
+  {key: "e", series: [["ref", "sx"], ["ekf", "ex"]]},
+  {key: "n", series: [["ref", "sy"], ["ekf", "ey"]]},
+  {key: "u", series: [["ref", "sz"], ["ekf", "ez"]]},
+  {key: "err", series: [["ekf", "leh"]], band: true},
+  {key: "errv", series: [["ekf", "lev"]], band: true},
+  {key: "tilt", series: [["ekf", "ltilt"], ["ref", "ctilt"]]},
+  {key: "thr", series: [["ref", "thrust"]]},
+];
+let PLOTS = PLOTS_REPLAY;
 const STY = {truth: {c: "truth", w: 1.6}, ref: {c: "ref", w: 1.2, dash: [4, 3]}, ekf: {c: "ekf", w: 1.2}, cmp: {c: "cmp", w: 1.5}};
 const plotEls = [];
 function buildPlots() {
-  const box = $("#plots"); box.innerHTML = "";
+  const box = $("#plots"); box.innerHTML = ""; plotEls.length = 0;
   PLOTS.forEach((p, i) => {
     const div = document.createElement("div"); div.className = "plot" + (i === PLOTS.length - 1 ? " last" : "");
     const base = document.createElement("canvas"), over = document.createElement("canvas");
@@ -387,7 +737,7 @@ function drawPlots() {
     const padY = (hi - lo) * 0.08; lo -= p.band ? 0 : padY; hi += padY;
     const X = t => PADL + (t - S.t0) / (S.t1 - S.t0) * pw, Y = v => PADT + (1 - (v - lo) / (hi - lo)) * ph;
     p._map = {X, Y, lo, hi, series};
-    g.fillStyle = C.ink2; g.font = "11px system-ui, sans-serif"; g.textAlign = "left"; g.fillText(p.title, PADL, 11);
+    g.fillStyle = C.ink2; g.font = "11px system-ui, sans-serif"; g.textAlign = "left"; g.fillText(tx("p_" + p.key), PADL, 11);
     // y grid + labels
     const ticks = niceTicks(lo, hi, 3);
     g.textAlign = "right"; g.fillStyle = C.muted;
@@ -400,7 +750,7 @@ function drawPlots() {
     }
     // events
     for (const e of evList()) { if (e.t < S.t0 || e.t > S.t1) continue; g.strokeStyle = e.kind === "trip" ? C.ink : C.grid2; g.setLineDash(e.kind === "mode" ? [2, 3] : []); g.lineWidth = e.kind === "trip" ? 1.5 : 1; g.beginPath(); g.moveTo(X(e.t), PADT); g.lineTo(X(e.t), PADT + ph); g.stroke(); g.setLineDash([]); }
-    if (p.band) { g.strokeStyle = C.ink2; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(PADL, Y(d.meta.band_m)); g.lineTo(W - PADR, Y(d.meta.band_m)); g.stroke(); g.setLineDash([]); g.textAlign = "left"; g.fillStyle = C.muted; g.fillText(`band ${d.meta.band_m} m`, W - PADR - 70, Y(d.meta.band_m) - 3); }
+    if (p.band) { g.strokeStyle = C.ink2; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(PADL, Y(d.meta.band_m)); g.lineTo(W - PADR, Y(d.meta.band_m)); g.stroke(); g.setLineDash([]); g.textAlign = "right"; g.fillStyle = C.muted; g.fillText(`${tx("band")} ±${d.meta.band_m} m`, W - PADR - 4, Y(d.meta.band_m) - 3); }
     // series (comparison first, so the run itself stays on top)
     for (const s of [...series].sort((a, b) => (b.sty === "cmp") - (a.sty === "cmp"))) {
       const st = STY[s.sty], [ts, vs] = s.xy;
@@ -428,69 +778,95 @@ function drawCursors(hoverT) {
 }
 function hover(e, i) {
   const t = xToT(e, plotEls[i].over); drawCursors(t);
-  const p = PLOTS[i], names = {truth: "true", ref: p.key === "thr" ? "command" : (p.key === "tilt" ? "commanded" : "reference"), ekf: "EKF", cmp: "comparison"};
+  const p = PLOTS[i], names = {truth: tx("s_truth"), ref: tx(p.key === "thr" || p.key === "tilt" ? "s_cmd" : "s_ref"), ekf: tx("s_ekf"), cmp: tx("s_cmp")};
   let s = `t ${t.toFixed(2)} s`;
-  for (const sr of p._map.series) { const v = at(sr.xy[0], sr.xy[1], t); if (v != null) s += `\n${names[sr.sty].padEnd(10)} ${v.toFixed(3)}`; }
-  const ev = evList().filter(x => Math.abs(x.t - t) < (S.t1 - S.t0) / 150); for (const x of ev) s += `\n${x.label}`;
+  for (const sr of p._map.series) { const v = at(sr.xy[0], sr.xy[1], t); if (v != null) s += `\n${names[sr.sty]}\t${v.toFixed(3)}`; }
+  const ev = evList().filter(x => Math.abs(x.t - t) < (S.t1 - S.t0) / 150); for (const x of ev) s += `\n${tr(x.label)}`;
   const tip = $("#tip"); tip.textContent = s; tip.style.display = "block";
   tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px"; tip.style.top = (e.clientY + 12) + "px";
 }
 function evList() {
   const d = S.d;
-  return d.events.concat(S.whole ? (d.modes || []).map(m => ({t: m.t, kind: "mode", label: "mode " + m.mode})) : [])
+  return d.events.concat(S.whole ? (d.modes || []).map(m => ({t: m.t, kind: "mode", label: tx("mode") + " " + m.mode})) : [])
     .sort((a, b) => a.t - b.t);
 }
 
 // ------------------------------------------------------------------ info panel
-function globRe(p) { return new RegExp("^" + p.replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$"); }
+// The panel reads top-down: what the run was, how it ended in one sentence, each requirement against its
+// limit, the conditions, the events; every metric is one click away, under a name a reader understands.
+// Raw field names (runs.csv columns) are in the tooltips and behind "show raw field names".
+const ICON = {ok: "✓", over: "✗", unmet: "✗", untested: "–"};
+function checkRow(c) {
+  // meter: the limit sits at two thirds of the track, so a value up to 1.5 × its limit still fits
+  const w = c.ratio == null ? 0 : Math.max(0, Math.min(c.ratio, 1.5)) / 1.5 * 100;
+  return `<div class="chk ${c.status}">
+    <div class="chk-top"><span class="chk-ico">${ICON[c.status]}</span><span class="chk-name" title="${esc(tr(c.help))}\n${esc(c.key)}">${esc(tr(c.name))}<span class="rawkey">${esc(c.key)}</span></span><span class="chk-val">${esc(tr(c.value))}</span></div>
+    <div class="meter">${c.ratio == null ? "" : `<div class="fill" style="width:${w.toFixed(1)}%"></div>`}<div class="tick"></div></div>
+    <div class="chk-sub"><span>${esc(tr(c.note))}</span><span class="lim">${tx("required")} ${esc(tr(c.bound))}</span></div></div>`;
+}
 function info() {
-  const d = S.d, m = d.meta, esc = s => String(s ?? "").replace(/[&<>]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
-  const yes = (ok, y, n) => `<span class="badge${ok ? "" : " no"}">${ok ? "✓ " + y : "✗ " + n}</span>`;
-  const bounds = Object.entries(m.pass_bounds || {});
-  const boundFor = k => { for (const [pat, ub] of bounds) if (globRe(pat).test(k)) return ub; return null; };
-  const keys = [...new Set([...d.key_metrics, ...Object.keys(d.metrics).filter(k => boundFor(k) != null)])];
-  let rows = "";
-  for (const k of keys) { const v = d.metrics[k], ub = boundFor(k), over = ub != null && (v == null || v > ub);
-    rows += `<tr class="${over ? "over" : ""}"><td>${esc(k)}</td><td class="v">${v == null ? "—" : (+v).toPrecision(3)}</td><td class="v">${ub == null ? "" : (over ? "over " : "≤ ") + ub}</td></tr>`; }
-  const evs = evList().map(e => `<button class="ev" data-t="${e.t}"><b>${e.t.toFixed(2)} s</b> ${esc(e.label)}</button>`).join("");
-  const law = m.law + (m.law_args && Object.keys(m.law_args).length ? " " + JSON.stringify(m.law_args) : "");
-  $("#info").innerHTML = `
-    <h2>${esc(m.name)}</h2><div class="desc">${esc(m.description)}</div>
-    <div class="mono">${esc(d.id)}</div>
-    <div class="badges">${yes(m.completed, "completed", m.outcome + (m.reason ? ": " + m.reason : ""))}${yes(m.pass, "task bounds met", "task bounds not met")}${yes(m.landed, "landed", "landing not confirmed")}</div>
-    <table class="kv">
-      <tr><td>θ</td><td class="v">${m.mass_kg} kg, thrust × ${m.derate}</td></tr>
-      <tr><td>sensors</td><td class="v">${m.sensors === "flow" ? "B: flow + rangefinder" : "A: GPS + baro"}</td></tr>
-      <tr><td>wind</td><td class="v">${m.wind.speed_ms} m/s from ${m.wind.dir_deg}°${m.gusts && m.gusts.sigma_ms > 0 ? `, gusts σ ${m.gusts.sigma_ms} m/s` : ""}</td></tr>
-      <tr><td>law</td><td class="v mono" style="white-space:normal">${esc(law)}</td></tr>
-      <tr><td>hover thrust given</td><td class="v">${m.hover_thrust == null ? "—" : (+m.hover_thrust).toFixed(3)}</td></tr>
-      <tr><td>seed, loop speedup</td><td class="v">${m.seed}, ×${m.speedup}</td></tr>
-    </table>
-    ${m.pass_fails ? `<h3>bounds not met</h3><div class="mono" style="white-space:normal">${esc(m.pass_fails)}</div>` : ""}
-    <h3>events (click to jump)</h3>${evs || '<div class="desc">none</div>'}
-    <h3>metrics (true position)</h3><table class="kv">${rows}</table>`;
-  document.querySelectorAll(".ev").forEach(b => b.onclick = () => seek(+b.dataset.t - 1));
+  if (S.d.live) return liveInfo();
+  const d = S.d, m = d.meta, T = d.text, box = $("#info");
+  box.classList.toggle("raw-on", S.raw);
+  if (!T) { box.innerHTML = `<h2>${esc(m.name)}</h2><div class="mono">${esc(d.id)}</div><div class="desc" style="margin-top:10px">${tx("old")}</div>`; return; }
+  const v = T.verdict, badge = (ok, y, n) => `<span class="badge${ok ? "" : " no"}">${ok ? "✓ " + tx(y) : "✗ " + tx(n)}</span>`;
+  const bad = T.checks.filter(c => c.status !== "ok"), good = T.checks.filter(c => c.status === "ok");
+  const fold = T.checks.length > 6 && good.length > 0;      // a long list: the ones not met first, the rest folded
+  const reqs = !T.checks.length ? `<div class="desc">${tx("noreq")}</div>` :
+    !fold ? T.checks.map(checkRow).join("") :
+    bad.map(checkRow).join("") + `<details class="more"><summary>${tx("req_more", good.length)}</summary>${good.map(checkRow).join("")}</details>`;
+  const facts = T.facts.map(f => `<tr><td class="n" title="${esc(f.raw)}">${esc(tr(f.name))}<span class="rawkey">${esc(f.raw)}</span></td><td class="v" style="white-space:normal">${esc(tr(f.value))}</td></tr>`).join("");
+  const evs = evList().map(e => `<button class="ev" data-t="${e.t}" title="${esc(e.raw || "")}"><b>${e.t.toFixed(2)} s</b> ${esc(tr(e.label))}<span class="rawkey">${esc(e.raw || "")}</span></button>`).join("");
+  const nAll = T.groups.reduce((n, g) => n + g.items.length, 0);
+  const groups = T.groups.map(g => `<h4>${esc(tr(g.name))}</h4><table class="kv">` + g.items.map(it =>
+    `<tr><td class="n" title="${esc(tr(it.help))}\n${esc(it.key)}">${esc(tr(it.name))}<span class="rawkey">${esc(it.key)}</span></td><td class="v">${esc(tr(it.value))}</td></tr>`).join("") + "</table>").join("");
+  box.innerHTML = `
+    <h2>${esc(tr(T.title))}</h2><div class="desc">${esc(tr(T.summary))}</div>
+    <div class="verdict ${v.state}"><div class="head">${({pass: "✓", fail: "✗", trip: "!", error: "?"})[v.state] || "✗"} ${esc(tr(v.headline))}</div><div class="detail">${esc(tr(v.detail))}</div></div>
+    <div class="badges">${badge(m.completed, "b_done", "b_notdone")}${badge(m.pass, "b_met", "b_notmet")}${badge(m.landed, "b_landed", "b_notlanded")}</div>
+    <h3>${T.checks.length ? tx("h_req", good.length, T.checks.length) : tx("h_noreq")}</h3>${reqs}
+    <h3>${tx("h_cond")}</h3><table class="kv">${facts}</table>
+    <h3>${tx("h_events")}</h3>${evs || `<div class="desc">${tx("no_events")}</div>`}
+    <details id="allm"${S.allOpen ? " open" : ""}><summary>${tx("h_all", nAll)}</summary>${groups}</details>
+    <label class="rawtoggle"><input id="rawchk" type="checkbox"${S.raw ? " checked" : ""}> ${tx("raw")}</label>
+    <div class="foot">${tx("run_id")} <span class="mono">${esc(d.id)}</span>
+      ${m.description ? `<details class="more"><summary>${tx("yaml_desc")}</summary>${esc(m.description)}</details>` : ""}</div>`;
+  box.querySelectorAll(".ev").forEach(b => b.onclick = () => seek(+b.dataset.t - 1));
+  $("#allm").ontoggle = e => { S.allOpen = e.target.open; };
+  $("#rawchk").onchange = e => { S.raw = e.target.checked; store.set("replay.raw", S.raw ? "1" : ""); box.classList.toggle("raw-on", S.raw); };
 }
 function legend() {
-  const sw = (c, lab, dash) => `<span><span class="sw${dash ? " dash" : ""}" style="border-color:${c}"></span>${lab}</span>`;
-  $("#legend").innerHTML = sw(C.truth, "true path") + sw(C.ref, "reference", 1) + sw(C.ekf, "EKF estimate") +
-    (S.c ? sw(C.cmp, "comparison: " + S.c.id) : "") + `<span>drag: rotate · shift-drag: pan · wheel: zoom · space: play</span>`;
+  const sw = (c, lab, dash) => `<span><span class="sw${dash ? " dash" : ""}" style="border-color:${c}"></span>${esc(lab)}</span>`;
+  const cr = S.c && !S.c._batch && IDX.runs.find(r => r.id === S.c.id);
+  const p = P3();                          // the swatches are the colours in the scene
+  if (S.d && S.d.live) { $("#legend").innerHTML = sw(p.ekf, tx("lg_live")) + sw(p.ref, tx("lg_ref"), 1) + `<span>${tx("lg_help")}</span>`; return; }
+  $("#legend").innerHTML = sw(p.truth, tx("lg_truth")) + sw(p.ref, tx("lg_ref"), 1) + sw(p.ekf, tx("lg_ekf")) +
+    (S.c ? sw(p.cmp, tx("lg_cmp") + "：" + (cr ? runLabel(cr) : extLabel(S.c))) : "") + `<span>${tx("lg_help")}</span>`;
 }
 
 // ------------------------------------------------------------------ time
-function seek(t) { S.t = Math.max(S.t0, Math.min(S.t1, t)); $("#slider").value = Math.round((S.t - S.t0) / (S.t1 - S.t0) * 1000); tick(); }
+function seek(t) {
+  S.t = Math.max(S.t0, Math.min(S.t1, t)); $("#slider").value = Math.round((S.t - S.t0) / (S.t1 - S.t0) * 1000);
+  if (S.d && S.d.live) { S.head = S.t >= S.t1; playLabel(); }     // live: looking back leaves the newest sample
+  tick();
+}
 function tick() { $("#tlabel").textContent = `${S.t.toFixed(2)} / ${S.t1.toFixed(1)} s`; draw3d(); drawCursors(); }
+function playLabel() { $("#play").textContent = S.d && S.d.live ? tx(S.head ? "live_head" : "live_back") : tx(S.playing ? "pause" : "play"); }
 let last = null;
 function frame(ts) {
-  if (S.playing) {
-    if (last != null) { S.t += (ts - last) / 1000 * S.speed; if (S.t >= S.t1) { S.t = S.t1; S.playing = false; $("#play").textContent = "play"; } }
+  if (S.d && S.d.live) { last = null; liveFrame(ts); }
+  else if (S.playing) {
+    if (last != null) { S.t += (ts - last) / 1000 * S.speed; if (S.t >= S.t1) { S.t = S.t1; S.playing = false; playLabel(); } }
     last = ts; $("#slider").value = Math.round((S.t - S.t0) / (S.t1 - S.t0) * 1000); tick();
   } else last = null;
   requestAnimationFrame(frame);
 }
-$("#play").onclick = () => { if (S.t >= S.t1) S.t = S.t0; S.playing = !S.playing; $("#play").textContent = S.playing ? "pause" : "play"; };
+$("#play").onclick = () => {
+  if (S.d && S.d.live) { S.head = !S.head; if (S.head) seek(S.t1); else playLabel(); return; }   // live: stay at / leave the newest sample
+  if (S.t >= S.t1) S.t = S.t0; S.playing = !S.playing; playLabel();
+};
 $("#speed").onchange = e => S.speed = +e.target.value;
-$("#slider").oninput = e => { S.t = S.t0 + e.target.value / 1000 * (S.t1 - S.t0); tick(); };
+$("#slider").oninput = e => seek(S.t0 + e.target.value / 1000 * (S.t1 - S.t0));
 $("#whole").onchange = e => { S.whole = e.target.checked; [S.t0, S.t1] = windowRange(); seek(S.t); drawPlots(); info(); };
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "SELECT") return;
@@ -501,59 +877,255 @@ document.addEventListener("keydown", e => {
 document.querySelectorAll("#viewbar button[data-view]").forEach(b => b.onclick = () => setView(b.dataset.view));
 $("#follow").onclick = e => { S.follow = !S.follow; e.target.classList.toggle("on", S.follow); if (!S.follow) setView(S.view); else draw3d(); };
 $("#mscale").onchange = e => { S.mscale = +e.target.value; draw3d(); };
+$("#dark").onclick = () => { S.dark = !S.dark; store.set("replay.scene", S.dark ? "dark" : "light"); applyScene(); if (S.d) { legend(); draw3d(); } };
 
 // ------------------------------------------------------------------ run picker
-const thetaOf = r => `${r.mass_kg} kg / ${r.derate}`;
-const verdictOf = r => r.outcome !== "ok" ? r.outcome : (r.pass ? "pass" : "bounds not met");
-const lawOf = r => r.law + (r.law_args && r.law_args.feedforward === false ? " (no ff)" : "");
+// A run in words: "电机部分失效 · 1.6 kg · 推力 85 % · 种子 1 · 提前中止". The filter values stay
+// language-independent (group id, "mass|derate").
+const thetaOf = r => `${r.mass_kg}|${r.derate}`;
+const thetaLabel = r => `${r.mass_kg} kg · ${tx("thrust")} ${+(r.derate * 100).toFixed(1)} %`;
+const groupLabel = r => r.group_title ? tr(r.group_title) : r.group;
+const stateOf = r => r.state || (r.outcome === "ok" ? (r.pass ? "pass" : "fail") : r.outcome === "trip" ? "trip" : "error");
+const runLabel = r => `${groupLabel(r)} · ${thetaLabel(r)} · ${tx("seed")} ${r.seed}${r.sensors === "flow" ? " · " + tx("flow") : ""} · ${tx("st_" + stateOf(r))}`;
+// a run of another batch (no index entry here): from its data file
+const extLabel = d => `${d._batch || d.batch || ""} · ${tr(d.text && d.text.title) || d.meta.name} · ${thetaLabel(d.meta)} · ${tx("seed")} ${d.meta.seed} · ${tx("st_" + (d.text ? d.text.verdict.state : "error"))}`;
+function cmpOptions(g) {
+  const label = r => esc(runLabel(r));
+  const ext = S.c && S.c._batch ? `<option value="${esc(S.c._ref)}">${esc(extLabel(S.c))}</option>` : "";
+  return `<option value="">${tx("none")}</option>` + ext + IDX.runs.filter(r => !g || r.group === g).map(r => `<option value="${r.id}">${label(r)}</option>`).join("");
+}
 function fillPickers() {
-  const runs = IDX.runs, groups = [...new Set(runs.map(r => r.group))], thetas = [...new Set(runs.map(thetaOf))].sort();
-  $("#fgroup").innerHTML = `<option value="">all</option>` + groups.map(g => `<option>${g}</option>`).join("");
-  $("#ftheta").innerHTML = `<option value="">all</option>` + thetas.map(t => `<option>${t}</option>`).join("");
+  const runs = IDX.runs, keep = [$("#fgroup").value, $("#ftheta").value];
+  const groups = [...new Map(runs.map(r => [r.group, r])).values()], thetas = [...new Map(runs.map(r => [thetaOf(r), r])).values()]
+    .sort((a, b) => a.mass_kg - b.mass_kg || b.derate - a.derate);
+  $("#fgroup").innerHTML = `<option value="">${tx("all")}</option>` + groups.map(r => `<option value="${esc(r.group)}">${esc(groupLabel(r))}</option>`).join("");
+  $("#ftheta").innerHTML = `<option value="">${tx("all")}</option>` + thetas.map(r => `<option value="${thetaOf(r)}">${thetaLabel(r)}</option>`).join("");
+  $("#fgroup").value = keep[0]; $("#ftheta").value = keep[1];
   refillRuns();
 }
 function refillRuns() {
   const g = $("#fgroup").value, th = $("#ftheta").value;
   const runs = IDX.runs.filter(r => (!g || r.group === g) && (!th || thetaOf(r) === th));
-  const label = r => `${r.group} · ${thetaOf(r)} · s${r.seed}${r.sensors === "flow" ? " · B" : ""} · ${verdictOf(r)}`;
+  const label = r => esc(runLabel(r));
   const opts = runs.map(r => `<option value="${r.id}">${label(r)}</option>`).join("");
   const cur = S.d ? S.d.id : null;
-  $("#run").innerHTML = opts; $("#cmp").innerHTML = `<option value="">none</option>` + IDX.runs.filter(r => !g || r.group === g).map(r => `<option value="${r.id}">${label(r)}</option>`).join("");
+  $("#run").innerHTML = opts; $("#cmp").innerHTML = cmpOptions(g);
   if (cur && runs.some(r => r.id === cur)) $("#run").value = cur;
-  if (S.c) $("#cmp").value = S.c.id;
+  if (S.c) $("#cmp").value = S.c._ref;
 }
-$("#fgroup").onchange = () => { refillRuns(); if ($("#run").value) openRun($("#run").value, S.c && S.c.id); };
-$("#ftheta").onchange = () => { refillRuns(); if ($("#run").value) openRun($("#run").value, S.c && S.c.id); };
-$("#run").onchange = e => openRun(e.target.value, S.c && S.c.id);
+$("#fgroup").onchange = () => { refillRuns(); if ($("#run").value) openRun($("#run").value, S.c && S.c._ref); };
+$("#ftheta").onchange = () => { refillRuns(); if ($("#run").value) openRun($("#run").value, S.c && S.c._ref); };
+$("#run").onchange = e => openRun(e.target.value, S.c && S.c._ref);
 $("#cmp").onchange = e => openRun(S.d.id, e.target.value || null);
 
+function show(d, c, t) {                      // a run (and the one compared with it) onto the page, at time t
+  S.d = d; S.c = c; d._ext = extents(d);
+  if (c) { const e2 = extents(c); d._ext = [Math.min(d._ext[0], e2[0]), Math.max(d._ext[1], e2[1]), Math.min(d._ext[2], e2[2]), Math.max(d._ext[3], e2[3])]; }
+  [S.t0, S.t1] = windowRange();
+  info(); legend(); applyScene(); build3d(); setView(S.view); drawPlots();
+  seek(t != null ? t : S.t0);
+}
 async function openRun(id, cmpId) {
   try {
     const d = await load(id), c = cmpId ? await load(cmpId) : null;
-    const keepT = S.d ? S.t : null, sameTask = S.d && S.d.meta.name === d.meta.name;
-    S.d = d; S.c = c; d._ext = extents(d);
-    if (c) { const e2 = extents(c); d._ext = [Math.min(d._ext[0], e2[0]), Math.max(d._ext[1], e2[1]), Math.min(d._ext[2], e2[2]), Math.max(d._ext[3], e2[3])]; }
-    [S.t0, S.t1] = windowRange();
-    location.hash = "run=" + encodeURIComponent(id) + (cmpId ? "&cmp=" + encodeURIComponent(cmpId) : "");
+    show(d, c, S.d && S.d.meta.name === d.meta.name ? S.t : null);     // the same task: stay at the same time
+    const cell = new URLSearchParams(location.hash.slice(1)).get("cell");
+    location.hash = "run=" + encodeURIComponent(id) + (cmpId ? "&cmp=" + encodeURIComponent(cmpId) : "") + (cell ? "&cell=1" : "");
+    if (c && c._batch) $("#cmp").innerHTML = cmpOptions($("#fgroup").value);
     $("#run").value = id; $("#cmp").value = cmpId || "";
-    info(); legend(); setView(S.view); drawPlots();
-    seek(sameTask && keepT != null ? keepT : S.t0);
-  } catch (err) { $("#info").innerHTML = `<div id="msg">${err.message}. Export it with analysis/replay.py.</div>`; }
+  } catch (err) { $("#info").innerHTML = `<div id="msg">${esc(err.message)}</div>`; }
 }
 
+// ------------------------------------------------------------------ live
+// Served by tools/live_server.py (window.REPLAY_LIVE instead of an index): a flight arrives while it is
+// flown (runner/fly_live.py) and is kept as a run in the viewer's own format that grows, so the scene, the
+// plots and the timeline are the ones of the replay. What is shown is the FC's EKF estimate (orange): the
+// truth and the metrics come from the logs after the landing, and then the page shows that replay.
+// Frame as in the replay: relative to the handover point and to the start of the outer loop; until the
+// handover, relative to the first sample (moved over when the handover arrives).
+const LV = {sid: null, phase: "wait", conn: false, final: false, o: null, t0: null, gd: null, mode: null, armed: false,
+            dirty: false, plotDirty: false, plotAt: 0, last: null, error: null};
+const liveExt = d => [Math.min(-1, d._b[0]) - 1, Math.max(1, d._b[1]) + 1, Math.min(-1, d._b[2]) - 1, Math.max(1, d._b[3]) + 1];
+function liveGrow(d, x, y, z) {               // bounds of what has been flown and planned: [x min, x max, y min, y max, z max]
+  const b = d._b; let ch = false;
+  if (x < b[0]) { b[0] = x; ch = true; } if (x > b[1]) { b[1] = x; ch = true; }
+  if (y < b[2]) { b[2] = y; ch = true; } if (y > b[3]) { b[3] = y; ch = true; }
+  if (z > b[4]) b[4] = z;
+  if (ch) d._ext = liveExt(d);
+  return ch;
+}
+function liveNew(m) {                         // a flight starts (m: its "start" message; null: none yet)
+  const d = {id: m ? m.run_id : "", live: true, text: m ? m.text : null,
+             meta: m ? {name: m.name, band_m: m.band_m, wind: m.wind, alt_m: m.alt_m, duration_s: m.duration_s} : {band_m: 0.3},
+             ground_z: 0, events: [], modes: [], loop: null, plan: null, gusts: null,
+             est: {t: [], x: [], y: [], z: [], roll: [], pitch: [], yaw: []}, _b: [0, 0, 0, 0, 0]};
+  d.ekfAll = d.est; d._ext = liveExt(d);
+  Object.assign(LV, {sid: m ? m.sid : null, phase: m ? "takeoff" : "wait", final: false, o: null, t0: null, gd: null,
+                     mode: null, armed: false, error: null});
+  Object.assign(S, {d, c: null, whole: true, playing: false, head: true, follow: false, t: 0, t0: 0, t1: 1});
+  $("#follow").classList.remove("on"); document.body.classList.add("streaming");
+  if (PLOTS !== PLOTS_LIVE) { PLOTS = PLOTS_LIVE; buildPlots(); }
+  info(); legend(); applyScene(); build3d(); setView("3d"); drawPlots(); playLabel();
+}
+function liveState(m) {                       // one sample of the EKF state
+  const d = S.d, E = d.est, p = m.p, a = m.a || [0, 0, 0], deg = 180 / Math.PI;
+  if (!LV.o) { LV.o = p.slice(); LV.t0 = m.ms; }
+  if (LV.gd == null) { LV.gd = p[2]; d.ground_z = -(LV.gd - LV.o[2]); stage3d(); }     // the first sample stands on the floor
+  const t = (m.ms - LV.t0) / 1000;
+  if (E.t.length && t <= E.t[E.t.length - 1]) return;
+  const x = p[1] - LV.o[1], y = p[0] - LV.o[0], z = -(p[2] - LV.o[2]);
+  E.t.push(t); E.x.push(x); E.y.push(y); E.z.push(z); E.roll.push(a[0] * deg); E.pitch.push(a[1] * deg); E.yaw.push(a[2] * deg);
+  let said = false;
+  if (m.mode && m.mode !== LV.mode) { LV.mode = m.mode; d.modes.push({t, mode: m.mode}); said = true; }
+  if (!!m.armed !== LV.armed) { LV.armed = !!m.armed; if (!LV.armed && LV.phase === "after") LV.phase = "landed"; said = true; }
+  if (said) info();
+  if (m.sp) {                                 // inside the outer loop: reference and the FC's active target
+    const L = d.loop || (d.loop = {t: [], ex: [], ey: [], ez: [], sx: [], sy: [], sz: [], roll: [], pitch: [], yaw: [],
+                                   croll: [], cpitch: [], ctilt: [], thrust: [], leh: [], lev: [], ltilt: []});
+    const sx = m.sp[1] - LV.o[1], sy = m.sp[0] - LV.o[0], sz = -(m.sp[2] - LV.o[2]), c = m.c;
+    L.t.push(t); L.ex.push(x); L.ey.push(y); L.ez.push(z); L.sx.push(sx); L.sy.push(sy); L.sz.push(sz);
+    L.roll.push(a[0] * deg); L.pitch.push(a[1] * deg); L.yaw.push(a[2] * deg);
+    L.leh.push(Math.hypot(x - sx, y - sy)); L.lev.push(Math.abs(z - sz)); L.ltilt.push(tiltDeg(a[0] * deg, a[1] * deg));
+    L.croll.push(c ? c[0] * deg : null); L.cpitch.push(c ? c[1] * deg : null);
+    L.ctilt.push(c ? tiltDeg(c[0] * deg, c[1] * deg) : null); L.thrust.push(c ? c[3] : null);
+  }
+  if (liveGrow(d, x, y, z)) stage3d();
+  if (G.live) G.live.sync();
+  S.t0 = E.t[0]; S.t1 = Math.max(t, S.t0 + 0.5); LV.dirty = LV.plotDirty = true;
+}
+function liveHand(m) {                        // the outer loop starts: from here on the frame of the replay
+  const d = S.d, E = d.est, o = m.origin;
+  if (LV.o) {
+    const dx = o[1] - LV.o[1], dy = o[0] - LV.o[0], dz = o[2] - LV.o[2], dt = (m.t0_ms - LV.t0) / 1000;
+    for (let i = 0; i < E.t.length; i++) { E.t[i] -= dt; E.x[i] -= dx; E.y[i] -= dy; E.z[i] += dz; }
+    for (const q of d.modes) q.t -= dt;
+    S.cam.tx -= dx; S.cam.ty -= dy; S.cam.tz += dz; S.t -= dt;      // the camera moves along: nothing jumps on screen
+  }
+  LV.o = o.slice(); LV.t0 = m.t0_ms;
+  if (LV.gd == null) LV.gd = o[2] + (d.meta.alt_m || 0);            // opened after the takeoff: the floor is the takeoff altitude below
+  d.ground_z = -(LV.gd - o[2]);
+  d.plan = {sx: m.plan.map(q => q[1] - o[1]), sy: m.plan.map(q => q[0] - o[0]), sz: m.plan.map(q => -(q[2] - o[2]))};
+  d.gusts = m.gusts || null;
+  d._b = [0, 0, 0, 0, 0];
+  for (let i = 0; i < E.t.length; i++) liveGrow(d, E.x[i], E.y[i], E.z[i]);
+  for (let i = 0; i < d.plan.sx.length; i++) liveGrow(d, d.plan.sx[i], d.plan.sy[i], d.plan.sz[i]);
+  d._ext = liveExt(d);
+  if (E.t.length) { S.t0 = E.t[0]; S.t1 = Math.max(E.t[E.t.length - 1], S.t0 + 0.5); }
+  LV.phase = "loop"; build3d(); info(); LV.dirty = LV.plotDirty = true;
+}
+async function liveDone(m) {                  // analysed: the page becomes the replay of this flight
+  const sid = m.sid;
+  try {
+    if (!m.file) throw new Error(m.error || "no export");
+    const r = await fetch("final?t=" + Date.now());
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const d = await r.json();
+    if (LV.sid !== sid) return;               // another flight has started meanwhile
+    prep(d); d._ref = d.id; d._batch = null;
+    LV.final = true; LV.phase = "done"; document.body.classList.remove("streaming");
+    PLOTS = PLOTS_REPLAY; buildPlots(); S.whole = S.playing = false; $("#whole").checked = false;
+    show(d, null, null); liveChip(); playLabel();
+  } catch (err) {
+    if (LV.sid !== sid) return;
+    LV.phase = "done"; LV.error = String(err && err.message || err); info();
+  }
+}
+function liveMsg(m) {
+  // The stream reconnects by itself and the server then repeats the flight so far (all of it, or, after a
+  // server restart, what it has seen since). A flight already on the page is kept: what is repeated is
+  // skipped (samples by their time), so nothing drawn before the break is lost.
+  if (m.sid === LV.sid && (LV.final || m.k === "start")) return;
+  if (m.k === "start") return liveNew(m);
+  if (m.sid !== LV.sid) return;
+  if (m.k === "s") liveState(m);
+  else if (m.k === "hand") { if (!S.d.plan) liveHand(m); }
+  else if (m.k === "ev") {
+    if (S.d.events.some(e => e.t === m.t && e.kind === m.kind)) return;
+    S.d.events.push(m); S.d.events.sort((a, b) => a.t - b.t); info(); LV.dirty = LV.plotDirty = true;
+  }
+  else if (m.k === "phase") { if (m.p === "after") LV.phase = LV.armed ? "after" : "landed"; info(); }
+  else if (m.k === "done") liveDone(m);
+}
+function liveChip() {
+  const on = LV.conn && !LV.final && LV.phase !== "wait" && LV.phase !== "done";
+  $("#livechip").classList.toggle("on", on);
+  $("#livetxt").textContent = tx(LV.final ? "chip_final" : !LV.conn ? "chip_off" : on ? "chip_on" : LV.phase === "wait" ? "chip_wait" : "chip_end");
+}
+function liveDetail() {                       // the line under the status, kept current without rebuilding the panel
+  const el = $("#livedet"); if (!el) return;
+  const d = S.d, E = d.est.t, t = E.length ? E[E.length - 1] : 0;
+  el.textContent = LV.phase === "wait" ? tx("ph_wait_d") : LV.phase === "loop" ? tx("ph_loop_d", Math.max(0, Math.min(t, d.meta.duration_s)).toFixed(1), d.meta.duration_s) :
+    LV.phase === "done" ? (LV.error || "") : LV.mode ? `${tx("mode")} ${LV.mode}` : "";
+}
+function liveInfo() {                         // the info panel while the flight is on: what it is, where it stands, its events
+  const d = S.d, T = d.text, box = $("#info");
+  box.classList.toggle("raw-on", S.raw);
+  const facts = T ? T.facts.map(f => `<tr><td class="n" title="${esc(f.raw)}">${esc(tr(f.name))}<span class="rawkey">${esc(f.raw)}</span></td><td class="v" style="white-space:normal">${esc(tr(f.value))}</td></tr>`).join("") : "";
+  const evs = d.events.map(e => `<button class="ev" data-t="${e.t}" title="${esc(e.raw || "")}"><b>${e.t.toFixed(2)} s</b> ${esc(tr(e.label))}<span class="rawkey">${esc(e.raw || "")}</span></button>`).join("");
+  const head = {wait: tx("ph_wait"), takeoff: tx("ph_takeoff", d.meta.alt_m), loop: tx("ph_loop"), after: tx("ph_after"), landed: tx("ph_landed"), done: tx("ph_done_err")}[LV.phase];
+  box.innerHTML = `
+    <h2>${T ? esc(tr(T.title)) : tx("live_title")}</h2><div class="desc">${T ? esc(tr(T.summary)) : ""}</div>
+    <div class="verdict live"><div class="head">${esc(head)}</div><div class="detail" id="livedet"></div></div>
+    <div class="desc">${tx("live_note")}</div>
+    ${T ? `<h3>${tx("h_cond")}</h3><table class="kv">${facts}</table>` : ""}
+    <h3>${tx("h_events")}</h3>${evs || `<div class="desc">${tx("no_events")}</div>`}
+    ${d.id ? `<div class="foot">${tx("run_id")} <span class="mono">${esc(d.id)}</span></div>` : ""}`;
+  box.querySelectorAll(".ev").forEach(b => b.onclick = () => seek(+b.dataset.t - 1));
+  liveDetail(); liveChip();
+}
+function liveFrame(ts) {                      // once per screen frame while a flight is on
+  const dt = LV.last == null ? 0 : Math.min(0.25, (ts - LV.last) / 1000); LV.last = ts;
+  let redraw = LV.dirty; LV.dirty = false;
+  if (S.head && S.t !== S.t1) { S.t = S.t1; redraw = true; }
+  if (S.autoCam && !S.follow && dt > 0) {     // the camera eases to the framing of the flight so far
+    const f = frameTarget(S.d), k = 1 - Math.exp(-dt / 0.6);
+    for (const key of ["tx", "ty", "tz", "dist"]) { const dv = f[key] - S.cam[key]; if (Math.abs(dv) > 2e-3) { S.cam[key] += dv * k; redraw = true; } }
+  }
+  if (redraw) { $("#slider").value = Math.round((S.t - S.t0) / (S.t1 - S.t0) * 1000); tick(); }
+  if (LV.plotDirty && ts - LV.plotAt > 300) { LV.plotAt = ts; LV.plotDirty = false; drawPlots(); liveDetail(); }
+}
+function startLive() {
+  document.body.classList.add("live");
+  applyLang(); fit3d(); liveNew(null);
+  addEventListener("resize", () => { fit3d(); draw3d(); drawPlots(); });
+  requestAnimationFrame(frame);
+  const es = new EventSource(LIVE.stream);    // reconnects by itself; the server then repeats the flight so far
+  es.onopen = () => { LV.conn = true; liveChip(); };
+  es.onerror = () => { LV.conn = false; liveChip(); };
+  es.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (err) { return; } liveMsg(m); };
+}
+
+// ------------------------------------------------------------------ language switch
+function applyLang() {
+  document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
+  document.querySelectorAll("[data-i18n]").forEach(e => e.textContent = tx(e.dataset.i18n));
+  document.querySelectorAll("[data-i18n-title]").forEach(e => e.title = tx(e.dataset.i18nTitle));
+  document.querySelectorAll("#mscale option").forEach(o => o.textContent = `${tx("model")} ×${o.value}`);
+  document.querySelectorAll(".lang button").forEach(b => b.classList.toggle("on", b.dataset.lang === LANG));
+  playLabel();
+  if (LIVE) $("#btitle").textContent = tx("live_title");
+  else { if (!IDX) return; $("#btitle").textContent = `${IDX.title} · ${IDX.runs.length} ${tx("runs")}`; fillPickers(); }
+  if (S.d) { info(); legend(); drawPlots(); draw3d(); }
+}
+document.querySelectorAll(".lang button").forEach(b => b.onclick = () => { LANG = b.dataset.lang; store.set("replay.lang", LANG); applyLang(); });
+
 // ------------------------------------------------------------------ start
-if (!IDX || !IDX.runs || !IDX.runs.length) {
-  document.body.innerHTML = '<div id="msg">No index.js next to this page. Export runs with <code>python analysis/replay.py results/&lt;batch&gt;</code> and open the index.html it writes.</div>';
+if (LIVE) startLive();
+else if (!IDX || !IDX.runs || !IDX.runs.length) {
+  document.body.innerHTML = `<div id="msg">${esc(tx("noindex"))}</div>`;
 } else {
-  $("#btitle").textContent = IDX.title + ` (${IDX.runs.length} runs)`;
-  buildPlots(); fillPickers();
+  buildPlots(); applyScene(); applyLang();
   const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get("cell")) {                       // opened from the overview: list the runs of that cell
+    const r = IDX.runs.find(x => x.id === h.get("run"));
+    if (r) { $("#fgroup").value = r.group; $("#ftheta").value = thetaOf(r); refillRuns(); }
+  }
   fit3d();
   openRun(h.get("run") || IDX.runs[0].id, h.get("cmp"));
   addEventListener("resize", () => { fit3d(); draw3d(); drawPlots(); });
   addEventListener("hashchange", () => {            // a pasted / edited link: open what it names
     const q = new URLSearchParams(location.hash.slice(1)), r = q.get("run");
-    if (r && (!S.d || r !== S.d.id || (q.get("cmp") || null) !== (S.c ? S.c.id : null))) openRun(r, q.get("cmp"));
+    if (r && (!S.d || r !== S.d.id || (q.get("cmp") || null) !== (S.c ? S.c._ref : null))) openRun(r, q.get("cmp"));
   });
   requestAnimationFrame(frame);
 }
