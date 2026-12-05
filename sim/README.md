@@ -327,7 +327,7 @@ were flown with, `6e8baf74b1ea` (2026-11-28 00:19 / 00:23 UTC), before the sakr-
 0.58 and 1.4 kg needed 0.585–0.833. They are not results of the current parameter chain. The sweep
 with the current parameters has batch names of its own, `sweep_tw__sakr7` and `sweep_tw__prior__sakr7`
 (prior 0.53; needs 0.566 at 100 % and 0.804 at 70 %), so it writes to no folder of the historical
-sweep; it has not been flown. `sweep_tw.yaml` and `sweep_tw__prior.yaml` are kept as flown (run ids
+sweep; it was flown on 2026-12-05 UTC (results below the historical ones). `sweep_tw.yaml` and `sweep_tw__prior.yaml` are kept as flown (run ids
 and scenario hashes match all 260 runs) and must not be re-run under their names.
 
 Result (flight version `6e8baf74b1ea`), 2 × 130 runs, all landed:
@@ -356,6 +356,23 @@ Result (flight version `6e8baf74b1ea`), 2 × 130 runs, all landed:
   deviation of the 12 runs that flew to the end is 2.5 cm lower (1.656 → 1.631 m, σ 0.008 m). That is
   statistically clear but practically nothing; the stop threshold is identical.
 
+Result with the current parameters (`sweep_tw__sakr7`, `sweep_tw__prior__sakr7`, 2026-12-05 UTC, flight version
+`a8add7152f4a`), 2 × 130 runs, all landed, every parameter check passed:
+- **Circle, arm B (told the point's value 0.566–0.804): flat, 0.142–0.147 m, 52/52 pass**, the same as the
+  historical arm B (0.141–0.147 m; compare: *same*). With the right prior the calibrated chain tracks as before.
+- **Circle, arm A (told 0.53): passes the 0.25 m limit between thrust-to-weight 1.540 (0.242 m) and 1.498
+  (0.263 m), about 1.52** (historical: about 1.44 with 0.58). 0.53 is further below the need (0.566 at full
+  thrust) than 0.58 was (0.585), so the error is larger at every point: 0.176 m at 1.71, 0.772 m at 1.20.
+- **Sag.** Vertical hold RMS stays at 0.03–0.05 m down to 87.5 % (1.498) and rises from 85 % (0.08 m) and
+  82.5 % (0.19 m) to 0.66 m at 70 %. The YAML's prediction (sag from about 87.5 %, where the need 0.644 meets
+  0.53 + the integrator's 0.11) was one step early.
+- **Motor fault: unchanged threshold, the same in both arms.** Every run stops early at thrust-to-weight 1.626
+  and lower, none at 1.669 / 1.712, as in the historical sweep (1.63–1.67): a thrust-margin limit, not the
+  prior. In the runs that fly to the end the thrust command's 99th percentile is now 0.82–0.83 at 1.669
+  (historically 0.900, the law's ceiling), so the law's ceiling no longer explains the threshold; what does
+  is still open. At 1.712 the task still fails its requirements (deviation 1.30 m in A, 1.24 m in B, limit 0.5 m).
+- The FC's learned hover thrust moves little before handover: arm A is told 0.530–0.553.
+
 Design (written for the historical pair; the `__sakr7` pair flies the same points and seeds with the
 current model's values):
 
@@ -376,8 +393,8 @@ Two batches on the same 13 points separate the causes:
 |---|---|---|
 | `sweep_tw.yaml` (arm A) | `MOT_THST_HOVER` as now | circle 13 × 4 seeds, motor fault 13 × 6 seeds: 130, ~5 min on 20 workers |
 | `sweep_tw__prior.yaml` (arm B) | the hover thrust of the point, `predicted_hover_throttle(1.4 kg, 12.24 V, MOT_SPIN_MAX)`, which matched the measured value within 0.001 in T2/T3 | the same 130 |
-| `sweep_tw__sakr7.yaml` (arm A, current parameters) | `MOT_THST_HOVER` 0.53 | the same 130, not flown |
-| `sweep_tw__prior__sakr7.yaml` (arm B, current parameters) | the current model's value, `predicted_hover_throttle(1.4 kg, 12.248 V, MOT_SPIN_MAX, voltage ratio of VoltR 12.34)`: 0.566 → 0.804 | the same 130, not flown |
+| `sweep_tw__sakr7.yaml` (arm A, current parameters) | `MOT_THST_HOVER` 0.53 | the same 130, flown 2026-12-05 |
+| `sweep_tw__prior__sakr7.yaml` (arm B, current parameters) | the current model's value, `predicted_hover_throttle(1.4 kg, 12.248 V, MOT_SPIN_MAX, voltage ratio of VoltR 12.34)`: 0.566 → 0.804 | the same 130, flown 2026-12-05 |
 
 - **The grid.** All points are at 1.4 kg; the available thrust goes from 100 % to 70 % in 2.5 % steps
   (thrust-to-weight 1.71 → 1.20, 0.043 apart). 87.5 % and 75 % land on the suite's 1.6 kg points at
@@ -560,7 +577,7 @@ Two implementation facts found while building this:
 | T2 SAKR3 model 1.40 kg: steady hover, hover throttle = prediction ±0.03 | passed 2026-11-25 (ThO 0.5853 vs 0.5847, alt std 3.5 mm) |
 | T3 mass 1.2–1.6 kg + derate 10/15 % (incl. 1.55 kg + 15 %): ThO monotonic, slope, derate, drag constant | passed 2026-11-25 (all 8 points within 0.001 of prediction) |
 | T2/T3 with the real FC parameters (`sakr7_flight.parm`; base point 1.30 kg, the measured weight; derated points at 1.30 kg; `results/m1_hover_family_sakr7*`) | passed 2026-12-04. Hover throttle at 1.30 kg 0.5256 vs 0.5249 predicted; all 8 points within 0.0008 of the prediction, which now includes the FC's voltage compensation (from BAT.VoltR); slope 0.413 / kg measured and predicted |
-| Regression after the calibration (`suite_core__sakr7`, `m4_profiles__sakr7` flow group, `tasks_smoke__sakr7`; every run's parameter check passed) | 2026-12-04. Core suite (same grid as `suite_core`, 3 seeds per point): 126/126 landed, the same 12 runs trip (motor fault / derate drop below 2 m); 40 pass vs 48. Circle tracking RMS (mean of 3): 1.2 kg full thrust 0.1681 → 0.1470 m, 1.2 kg 85 % 0.1688 → 0.1877 m, 1.4 kg 0.1540 → 0.1731 m / 85 % 0.2404 → 0.2949 m (pass 3 → 0), 1.6 kg 0.2227 → 0.2584 m (pass 3 → 0) / 85 % 0.4368 → 0.6184 m; figure 8 follows the same pattern (1.2 kg full thrust 0.1554 → 0.1460 m, every other point worse). Three things changed at once: the hover thrust the law is told (`MOT_THST_HOVER` at handover 0.580–0.597 → 0.530–0.549), the thrust curve (`MOT_THST_EXPO` 0.65 → 0.6) and voltage compensation (on, 9.9–12.6 V), together with the rest of `sakr7_flight.parm` (rate / attitude / position control, filters, EKF tuning); `suite_core` was also flown with an older client (flight version `01ff70b00e25`, before 2fdb88f; now `a8add7152f4a`). A prior below the hover thrust needed shrinks the delivered acceleration, which fits the pattern, but the prior's own share is not separated: that needs a run that changes only the prior. Max tilt 0.1–0.8° lower. Profile B, 60 seeds at 1.4 kg (flow group only): interface unchanged (50 Hz, latency p95 8.2 ms), 16/60 pass vs 17/60, hold RMS horizontal 0.369 ± 0.114 m (0.344 ± 0.139 before), vertical 0.015 vs 0.011 m; EKF drift 0.34 vs 0.35 m. Smoke at 1.30 kg: 7/7 landed, the same 4/7 pass |
+| Regression after the calibration (`suite_core__sakr7`, `m4_profiles__sakr7` flow group, `tasks_smoke__sakr7`; every run's parameter check passed) | 2026-12-04. Core suite (same grid as `suite_core`, 3 seeds per point): 126/126 landed, the same 12 runs trip (motor fault / derate drop below 2 m); 40 pass vs 48. Circle tracking RMS (mean of 3): 1.2 kg full thrust 0.1681 → 0.1470 m, 1.2 kg 85 % 0.1688 → 0.1877 m, 1.4 kg 0.1540 → 0.1731 m / 85 % 0.2404 → 0.2949 m (pass 3 → 0), 1.6 kg 0.2227 → 0.2584 m (pass 3 → 0) / 85 % 0.4368 → 0.6184 m; figure 8 follows the same pattern (1.2 kg full thrust 0.1554 → 0.1460 m, every other point worse). Three things changed at once: the hover thrust the law is told (`MOT_THST_HOVER` at handover 0.580–0.597 → 0.530–0.549), the thrust curve (`MOT_THST_EXPO` 0.65 → 0.6) and voltage compensation (on, 9.9–12.6 V), together with the rest of `sakr7_flight.parm` (rate / attitude / position control, filters, EKF tuning); `suite_core` was also flown with an older client (flight version `01ff70b00e25`, before 2fdb88f; now `a8add7152f4a`). **The prior explains the regression** (`suite_core__sakr7_ht058`, 2026-12-05 UTC: the same chain and flight version `a8add7152f4a`, only `controller.hover_thrust` fixed at 0.58): 49 pass vs 40 (48 before the calibration), the same 12 trips; circle 1.4 kg 85 % 0.2949 → 0.2149 m (pass 0 → 3), 1.6 kg 0.2584 → 0.1925 m (0 → 3), 1.6 kg 85 % 0.6184 → 0.4047 m, vertical hold at 1.6 kg 85 % 0.51 → 0.26 m; only 1.2 kg at full thrust gets worse (0.1470 → 0.1660 m), where 0.58 is further above the need than 0.53. Restoring the prior undoes more than the whole change (circle, figure 8, steps: 127–145 % of the mean change), so the rest of the calibration together (thrust curve, voltage compensation, other parameters, client version) does not worsen tracking; against `suite_core` circle is slightly better (0.232 → 0.212 m). Those parts are not separated from each other. Max tilt 0.1–0.8° lower. Profile B, 60 seeds at 1.4 kg (flow group only): interface unchanged (50 Hz, latency p95 8.2 ms), 16/60 pass vs 17/60, hold RMS horizontal 0.369 ± 0.114 m (0.344 ± 0.139 before), vertical 0.015 vs 0.011 m; EKF drift 0.34 vs 0.35 m. Smoke at 1.30 kg: 7/7 landed, the same 4/7 pass |
 | T4 PD outer loop via SET_ATTITUDE_TARGET, ~50 Hz, latency | passed 2026-11-25. Commands at the FC 50.00 Hz (max interval 25 ms); latency from state sample to FC applying the command p50 5.4 ms, p95 8.2 ms, max 8.4 ms; hover std 1.4 mm alt / 5 mm horizontal; 1 m altitude steps overshoot about 20 % and 2 m north steps about 2 %; final error < 4 cm |
 | T5 noise floor + speedup consistency (`tests/t5_repeatability.py`, `results/m3_t5/`) | passed 2026-11-25, 365 runs: T4 steps in 2 m/s wind + 1 m/s turbulence + baro noise, 60 seeds per variant, unpaired comparison against the 1× runs. All 125 1× runs flew cleanly; noise floor for 15 metrics (e.g. IAE 15.6 ± 0.66 m·s, hold RMS horizontal 0.127 ± 0.005 m, vertical 0.059 ± 0.030 m, altitude-step overshoot 19.5 ± 6.1 %). Fast-forwarded boot/takeoff/landing changes no metric (bias bound ≤ 0.68 σ). Loop speedup: 2× consistent on every metric (≤ 0.61 σ, latency p95 13 ms); 5× consistent on metrics but latency p95 27 ms > one control period, so not used; 10× and 20× biased (north-step rise, max tilt up to 4 σ; 6/60 runs at 20× fail). Criterion: the bias bound \|Δmean\| + 2·SE must stay ≤ max(σ at 1×, resolution). Earlier designs, kept: `m3_t5_pilot` (5 seeds, paired) and `m3_t5_n20` (20 seeds): too few runs for that bound, they failed even where no bias exists |
 | T6 command dropout + safety reactions | passed 2026-11-25 (re-run 2026-11-26 with the M3 client changes: all checks pass; T4 too, latency p50/p95/max 5.4/8.2/8.4 ms, hover std 1.5 mm / 5.3 mm). Dropout 1 s: FC holds the last command, even a 9° tilt (2 m step overshoot 14 % vs 2 % without dropout). Dropout 5 s: FC holds 3.02 s, then levels and holds altitude (max dev 8 cm). Loop resumes every time. Fence trip: BRAKE within 20 ms, stopped 4 cm past the 6 m fence from 3 m/s. GCS mode change on a second link: loop stops at once and sends no mode of its own. Re-run 2026-11-26 after the review fixes, events A–D (the takeover case moved to T6-E): all checks pass |
@@ -603,6 +620,8 @@ python runner/batch.py scenarios/batches/sweep_tw__sakr7.yaml          # thrust-
 python runner/batch.py scenarios/batches/sweep_tw__prior__sakr7.yaml   # arm B: hover thrust set per point
 python analysis/compare.py results/sweep_tw__sakr7 results/sweep_tw__prior__sakr7   # A vs B
 python analysis/compare.py results/sweep_tw results/sweep_tw__sakr7    # same points, before / after the calibration
+python runner/batch.py scenarios/batches/suite_core.yaml --set controller.hover_thrust=0.58 --name suite_core__sakr7_ht058   # prior isolation
+python analysis/compare.py results/suite_core__sakr7 results/suite_core__sakr7_ht058
 python analysis/replay.py results/sweep_tw__sakr7
 python tools/param_status.py [--readback vehicle.param] [--out table.md]   # snapshot / SITL loaded / needed / read-back
 python tests/test_unit_params.py             # no SITL: generated flight .parm, parameter status table

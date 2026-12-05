@@ -16,8 +16,10 @@
 # The law is told the hover thrust MOT_THST_HOVER = 0.53 of params/sakr3_base.parm at every point (the
 # FC has not learned it by the handover), while 1.4 kg needs 0.566 at 100 % and 0.804 at 70 % (real FC
 # curve MOT_THST_EXPO 0.6 with voltage compensation). The altitude integrator (i_lim 2 m/s^2) makes up
-# for at most 0.53 * 2 / 9.81 = 0.11, so from about 87.5 % (need 0.64) the vehicle is expected to sag (a
-# prediction from these numbers, not yet flown). Arm B (sweep_tw__prior__sakr7.yaml) flies the same points
+# for at most 0.53 * 2 / 9.81 = 0.11, so from about 87.5 % (need 0.64) the vehicle was expected to sag.
+# Flown 2026-12-05 UTC (flight version a8add7152f4a): the sag starts one step later, at 85 % (vertical hold
+# 0.08 m, 0.19 m at 82.5 %); circle passes 0.25 m between 1.540 and 1.498; the motor fault stops every run
+# at 1.626 and below in both arms (README, thrust-to-weight sweep). Arm B (sweep_tw__prior__sakr7.yaml) flies the same points
 # with the right hover thrust; python analysis/compare.py results/sweep_tw__sakr7
 # results/sweep_tw__prior__sakr7 separates the two causes: a failure in A only comes from the wrong hover
 # thrust, one in both from the thrust margin itself.

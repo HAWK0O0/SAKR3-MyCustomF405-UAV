@@ -116,7 +116,8 @@ def test_points_combine_with_the_sweep_and_refuse_clashes():
 
 
 def test_batches_flown_before_keep_their_run_ids():
-    for name in ("suite_core", "m4_profiles", "tasks_smoke", "sweep_tw", "sweep_tw__prior"):
+    for name in ("suite_core", "m4_profiles", "tasks_smoke", "sweep_tw", "sweep_tw__prior",
+                 "sweep_tw__sakr7", "sweep_tw__prior__sakr7"):
         csv = SIM / "results" / name / "runs.csv"
         if not csv.exists():
             continue
