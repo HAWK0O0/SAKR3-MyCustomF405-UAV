@@ -70,6 +70,7 @@ cd ~/ardupilot && ./waf copter
 | `analysis/binlog.py` | `.BIN` → pandas via pymavlink DFReader |
 | `analysis/truth.py` | simulator ground truth (`SIM2`/`SIM`) in the outer loop's EKF-origin frame |
 | `analysis/metrics.py` | per-run metrics on true position (IAE, per-step rise/overshoot/settle/final error, hold RMS, tilt, thrust headroom, latency); pass rules |
+| `analysis/diagnose.py` | what was at its limit in a run, from its stored logs: motor outputs at their ceiling, the law's own thrust limit, the FC's thrust-loss warning, the thrust margin after each event, and the cause of an early stop (see "Why a run stopped") |
 | `analysis/batch_table.py` | batch summary per sweep point (planned / completed / passed / landed, mean ± sd over completed runs, early-ended runs listed) as CSV and Markdown |
 | `analysis/outer_loop.py` | latency on the FC clock (state sample → GUIA), command intervals, step metrics |
 | `tests/` | acceptance tests (`m2_common.py`: FC takeoff → outer loop → land, data saved for re-analysis); `test_unit.py`: checks without SITL (supervisor, loop on a fake link, batch table, resume rules, exit codes) |
@@ -110,6 +111,19 @@ Client safety rules (review of 2026-11-26):
   (pilot, GCS on another link, FC failsafe), the loop stops and the run procedure only watches until
   the vehicle is disarmed: no LAND, no other mode, no attitude target, no parameter. The same holds
   if someone changes the mode during the BRAKE hold after a trip. Whoever took over lands.
+
+Limits, from the outside in, and where each shows up:
+
+| Layer | Limit | Recorded as |
+|---|---|---|
+| supervisor trips (`safety`) | fence 10 m (position or predicted BRAKE stop), altitude 2–10 m, measured tilt 45°, state gap 0.3 s, FC left GUIDED, controller fault | `outcome trip`, `reason` (which guard fired) |
+| supervisor clamps (`safety`) | total tilt 25°, thrust 0.05–0.95 | `clamped_frac` |
+| the PD law itself (`controller.args`) | thrust 0.1–0.9 (`thrust_limits`), tilt 20°, upward force ≥ 0.3 g, horizontal demand scaled back to keep altitude authority, both integrators clamped | `law_lim_frac`, `law_lim_first_s` |
+| FC | `ANGLE_MAX` 30°, `GUID_TIMEOUT` 3 s, motors up to `MOT_SPIN_MAX`, thrust-loss check | `mot_sat_frac`, `mot_sat_first_s`, `fc_thrust_loss_s` |
+
+The law's thrust ceiling 0.9 sits below the supervisor's 0.95, so the supervisor's thrust clamp never acts
+and `clamped_frac` stayed 0 in runs whose thrust command was pinned at 0.900. Since the diagnosis columns,
+a run shows both.
 
 Client timing (changed in M3): the loop's timers run on FC time (1 Hz heartbeat, settle and monitor
 durations). A gap between state samples longer than `state_timeout_s` of FC time trips the loop;
@@ -338,15 +352,25 @@ with sd ≤ 0.001 across the 21 runs of a point.
   1.6 kg + 15 %, circle 0.261 m at 1.6 kg).
 - **`hover_gust`**: hold RMS 0.31–0.35 m against the 0.3 m bound, IAE 12.1–14.4 against 12 m·s; 6/18
   pass (one per point).
-- **`push`**: max deviation 0.68–0.69 m, but it never returns within 0.1 m before the next push. The horizontal
-
-  integrator, wound up during the push, leaves an undershoot that decays slowly.
-- **`motor_fault`**: 1.06–1.24 m deviation and 12.8–13.1 s recovery against 0.5 m / 8 s; the 1.6 kg
-  variants and 1.4 kg + 15 % lose ~3 m of altitude and trip the 2 m floor, as with the 0.53 prior: a
-  thrust-margin limit (see the sweep).
-- **`derate_drop`**: 0.37–0.40 m deviation against 0.3 m, recovery 5.7–7.0 s against 6 s; 1.6 kg + 15 %
-  cannot hold altitude after the drop (trip).
-What still fails is disturbance rejection (gust, push, motor fault, thrust loss), not tracking.
+- **`push`**: max deviation 0.68–0.69 m, but it never returns within 0.1 m before the next push. The vehicle
+  comes back past the setpoint and stays 0.19–0.26 m beyond it for the rest of the 8 s window (1.4 kg,
+  seed 1: −0.26 m north after the first push, +0.21 m east after the second). The horizontal integrator
+  only accumulates within 1 m of the setpoint (`i_zone_xy`), and the push deviation (0.68 m) is inside
+  that zone, so it winds up during the push: about 1.1 m·s × `ki_xy` 0.2 = 0.22 m/s², i.e. 0.22 m at
+  `kp_xy` 1. The integrator state is not logged; this is the estimate from those numbers.
+- **`motor_fault`**: 1.06–1.24 m deviation and 12.8–13.1 s recovery against 0.5 m / 8 s, mostly horizontal
+  (the altitude sags 0.27 m). The 1.6 kg variants and 1.4 kg + 15 % lose ~3 m of altitude and trip the 2 m
+  floor: motor 1 at its ceiling, thrust margin −37 to −101 µs (see the sweep for the mechanism).
+- **`derate_drop`**: 0.36–0.42 m deviation against 0.3 m, recovery 5.6–7.6 s against 6 s. The sag is what
+  the altitude loop's proportional gain allows: the drop leaves 15 % of g unanswered until the integrator
+  catches up, 0.15 × 9.81 / `kp_z` 4 = 0.37 m. 1.6 kg + 15 % cannot hold altitude after the drop (trip):
+  after it the motors' ceiling is 2–3 µs above their hover output; the law's thrust reached its 0.9 ceiling
+  first (8.6 s), the motors theirs 2–4 s later.
+What still fails is disturbance rejection (gust, push, motor fault, thrust loss), not tracking. Apart from
+the trips, which are thrust limits, the misses come from the PD law's gains: horizontal `kp_xy` 1.0 /
+`kd_xy` 1.6 (about 1 rad/s, slow against gusts, pushes and the fault's upset), the integrator zone that
+lets a push wind it up, and `kp_z` 4 for a sudden thrust loss. The pass bounds were proposals written
+before the first flight and have not been checked against these limits.
 
 **A fixed prior against the FC's thrust** (`results/suite_core__ht058/`: the same suite, only
 `controller.hover_thrust` fixed at 0.58): 51 pass against 60, the same 12 runs stop early. The
@@ -381,12 +405,23 @@ Result, 2 × 130 runs, all landed:
   - The suite's default prior `fc_out` is the arm-B case: it gives the vehicle its own need. Both arms
     set their prior explicitly; re-flown with flight version `9a4884329f26` (handover 1 s later), they
     give the same pass counts as with `a8add7152f4a` (20 and 52) and circle errors within 0.001 m.
-- **Motor fault: the same in both arms, so a thrust-margin limit.**
+- **Motor fault: the same in both arms, a thrust limit of the vehicle.**
   - Every run stops early (below the 2 m floor) at thrust-to-weight 1.626 and lower, none at 1.669 and
     1.712.
-  - In the runs that fly to the end the thrust command's 99th percentile is 0.82 at 1.669, below the
-    law's 0.9 ceiling, so the ceiling does not set the threshold; what does is open. (Before the
-    calibration the threshold was the same, 1.63–1.67, with the command at 0.900.)
+  - Mechanism (motor outputs in the `.BIN`): SITL scales the failed motor's PWM above 1000 µs by
+    `SIM_ENGINE_MUL` 0.8, so motor 1 can deliver at most what 1000 + 0.8 × (ceiling − 1000) gives. To keep
+    the vehicle level and its heading, the FC holds the other three motors at the same thrust: at 1.626,
+    motor 1 sits at its 1924 µs ceiling (effectively 1739 µs) and motors 2–4 at 1739 µs, the hover output
+    before the fault. The total thrust is then at most four times motor 1's, and the vehicle cannot climb
+    back what it lost. The FC flags it ("Potential Thrust Loss (1)" about 1.5 s after the fault), and
+    after the trip its own BRAKE at thrust 0.99 does not hold the altitude either.
+  - So the condition is: hover output − 1000 ≤ 0.8 × (ceiling − 1000), i.e. a motor's hover output at most
+    80 % of its range. The margin `ev0_margin_pwm` (that limit minus the hover output) separates all
+    32 motor-fault points of the suite and both sweep arms: +11 µs and more, no trip (7 points); +1.2 µs
+    at 1.626 and below 0, every run trips. The law's 0.9 ceiling does not set it: at 1.626 motor 1 is at
+    its ceiling from 8.8 s, the law's command reaches 0.9 only at 10.3 s.
+  - Thrust-to-weight therefore needs to be above about 1.63 for this fault to be survivable at all,
+    whatever the law.
   - Even at 1.712 the task fails its requirements: 1.31 m (A) / 1.24 m (B) deviation against 0.5 m,
     12.9 s recovery against 8 s.
 - **Thrust margin, not mass, as the suite suggested.** At thrust-to-weight 1.498, 1.4 kg at 87.5 % gives
@@ -422,6 +457,37 @@ Two batches on the same 13 points separate the causes:
   both comes from the thrust margin. Near 70 % that margin is the law's own ceiling (`thrust_limits`
   0.9: 12 % above hover).
 
+### Why a run stopped (`analysis/diagnose.py`)
+
+The supervisor's trip reason names the guard that fired ("altitude 1.97 m outside [2.0, 10.0]"), not why the
+vehicle got there. `runner/batch.py` adds to every row of `runs.csv` what was at its limit, from the logs
+the run already keeps (`.BIN` RCOU / PARM, `rows.csv.gz`, manifest), and stores it next to the run as
+`diagnosis.json` with the analysis version:
+
+| Column | Meaning |
+|---|---|
+| `mot_sat_frac`, `mot_sat_motor`, `mot_sat_first_s` | share of outer-loop time with a motor at its ceiling (`MOT_PWM_MIN + MOT_SPIN_MAX × range`, as set at that moment, so a thrust drop lowers it), which motor, and when one first stayed there 0.5 s |
+| `law_lim_frac`, `law_lim_first_s` | the same for the law's own thrust limits (`thrust_limits`, PD 0.1–0.9) |
+| `fc_thrust_loss_s` | when the FC sent "Potential Thrust Loss" |
+| `ev{i}_margin_pwm` | after event i: the weakest motor's ceiling (a motor in `SIM_ENGINE_FAIL` scaled by `SIM_ENGINE_MUL`) minus the mean motor output in hover the second before; near or below 0 the altitude cannot be held |
+| `cause`, `cause_motor` | for a run that stopped early, what was at its limit over the 2 s before the stop: `motor_limit`, `law_limit` or `motor_and_law_limit` (the first times say which came first) |
+
+Of the 168 trips in the suite batches (`suite_core`, `__pd_noff`, `__ht058`) and the sweep, 165 are
+`motor_and_law_limit` with motor 1. In the motor fault the motor gets there first (8.1–8.8 s, the law
+8.4–10.3 s); in the derate drop at 1.6 kg + 15 % the law does (8.6 s, the motors 10.7–12.5 s). The other
+3 are that derate drop with the prior fixed at 0.58 (`suite_core__ht058`): `law_limit`, the motors stayed
+2–3 µs below their ceiling. There the law's 0.9 is formally the limit, but it leaves the motors no more
+than those 2–3 µs; whether they would hold the altitude is not tested. The overview counts trips as
+"stopped early: altitude below the floor (motor and the law's thrust both at their limit)", and the
+replay's verdict adds the cause and which limit came first. Only the columns are new: the flights are the ones of flight version
+`9a4884329f26`, analysed again from their logs (`--resume`, no flight; analysis version `da2e84797176`).
+Every metric of all 1208 runs is unchanged; reanalysed rows no longer carry `attempts` / `instance`
+(they are written only when a run is flown).
+
+The same pass fixed a display error: the trip reason prints the altitude to 0.01 m, so a stop at 1.998 m
+reads "altitude 2.00 m outside [2.0, 10.0]", and the labels called those 36 trips "above the ceiling".
+They are now classed by the nearer bound.
+
 ## Batch overview and replay viewer
 
 The platform runs headless, so flights are looked at afterwards. `python analysis/replay.py results/<batch>`
@@ -443,7 +509,7 @@ metrics were computed from.
   a shade would suggest differences the data cannot show. Row and column totals; hover lists the runs.
 - **Click a cell, a row, a column or the total** to list its runs below, with **why they did not pass**:
   a run that stopped early counts its stop reason (altitude below the floor, fence, tilt, law fault, link,
-  takeover), a run flown to the end each pass rule it missed. Click a cause to list only those runs. Each
+  takeover) and, when it was diagnosed, what was at its limit; a run flown to the end each pass rule it missed. Click a cause to list only those runs. Each
   run has its result sentence and a link to its replay; tick two to overlay them. The URL keeps the
   selection.
 - Groups of one task in a batch (e.g. `m4_profiles`) are named by what differs between them (sensors,
@@ -592,7 +658,7 @@ Two implementation facts found while building this:
 | T5 noise floor + speedup consistency (`tests/t5_repeatability.py`, `results/m3_t5/`) | passed 2026-11-25; re-run 2026-12-05, 365 runs: T4 steps in 2 m/s wind + 1 m/s turbulence + baro noise, 60 seeds per variant, unpaired comparison against the 1× runs. All 365 runs flew; noise floor for 15 metrics (e.g. IAE 15.5 ± 0.65 m·s, hold RMS horizontal 0.127 ± 0.005 m, vertical 0.055 ± 0.027 m, altitude-step overshoot 18.7 ± 5.9 %). Fast-forwarded boot/takeoff/landing changes no metric (bias bound ≤ 0.85 σ). Loop speedup: 2× consistent on every metric (≤ 0.72 σ, latency p95 13 ms); 5× consistent on metrics (≤ 0.93 σ) but latency p95 28 ms > one control period, so not used; 10× and 20× biased on 5 metrics (horizontal IAE and hold, both rise times, max tilt; up to 1.3 σ and 2.1 σ), no trips. Criterion: the bias bound \|Δmean\| + 2·SE must stay ≤ max(σ at 1×, resolution). Earlier designs (`m3_t5_pilot`, 5 seeds paired; `m3_t5_n20`, 20 seeds) had too few runs for that bound; their data were deleted |
 | T6 command dropout + safety reactions | passed 2026-11-25; re-run 2026-12-05. Dropout 1 s: FC holds the last command, even a 9.0° tilt (2 m step overshoot 15 % vs 2 % without dropout). Dropout 5 s: FC holds 3.01 s, then levels and holds altitude (max dev 2.4 cm). Loop resumes every time. Fence trip: BRAKE within 20 ms, stopped 4 cm past the 6 m fence. The takeover case is T6-E |
 | T6-E takeover through the formal entry (`tests/t6e_takeover.py`, `scenarios/t6e_takeover.yaml`) | passed 2026-11-26; re-run 2026-12-05. A pilot on the second link sets BRAKE at 8 s and LAND at 14 s. The loop detects it in the same state period and stops; after that the client's link carries 0 mode commands, 0 attitude targets, 0 other commands (counter cross-checked: 401 attitude targets counted = 401 recorded by the loop, and it saw the GUIDED command of the takeoff). FC log: modes after handover are exactly BRAKE (8.003 s) and LAND (14.003 s), no attitude target accepted after the change. Negative control (2026-11-26) with the old behaviour (client sends LAND after every loop): LAND appears in the FC log at 8.010 s and the test fails |
-| Unit checks without SITL (`tests/test_unit*.py`) | 64 pass in 7 files: supervisor, loop on a fake link, batch table, resume rules, exit codes (15); tasks (12); display names (8); comparison (14); sweep design (6); parameter files and status (4); hover prior and FC thrust measurement (5) |
+| Unit checks without SITL (`tests/test_unit*.py`) | 72 pass in 8 files: supervisor, loop on a fake link, batch table, resume rules, exit codes (15); tasks (12); display names (8); comparison (14); sweep design (6); parameter files and status (4); hover prior and FC thrust measurement (5); run diagnosis (8) |
 | Task library + core suite (`tests/test_unit_tasks.py`, `tasks_smoke`, `suite_core`) | 2026-11-26; flights re-run 2026-12-05. Unit checks without SITL, 12 pass: trajectory derivatives equal finite differences, start and end at rest; the PD law's output for steps is bit-identical to before feedforward; gust std and correlation time come out as set, and the same seed gives the same profile; pushes rotate into the body frame. Every task flies once (`tasks_smoke`, 7/7 landed, 4 pass). The core suite with and without feedforward, 2 × 126 runs, all landed; results above |
 | T1-B T1 under sensor profile B (`tests/t1b_flow_hover.py`, `results/m4_t1b.json`): SAKR3 1.40 kg, origin set by the client, GUIDED takeoff 5 m, hover 10 s, land | passed 2026-11-26; re-run 2026-12-05. All parameters applied; profile B active (no GPS, EKF "fusing optical flow", rangefinder Good in flight). Hover 4.94 m (EKF) / 4.94 m (true); EKF height error 1.9 cm RMS. Reported: true horizontal drift 0.15 m during the 10 s hover while the EKF saw 0.08 m |
 | T4-B T4 under profile B vs A (`tests/t4b_profiles.py`, `results/m4_profiles/`), 60 seeds each: B with fast setup, B all at 1×, A | passed 2026-11-26; re-run 2026-12-05, 180 runs in 12 min, all flew and landed. Interface unchanged under B: 50 Hz at the FC, latency p50/p95 5.4/8.2 ms (A 5.5/8.2). EKF height error 0.80 cm RMS (A 5.0 cm). Fast setup consistent under B (≤ 0.86 σ). Result: hold RMS horizontal 0.38 ± 0.12 m (A 0.075 ± 0.001), vertical 0.009 ± 0.001 m (A 0.051 ± 0.030); EKF horizontal drift in the run 0.35 ± 0.18 m (A 0.016); T4 step-shape bounds hold in 25 % of B runs (35 % all at 1×) vs 78 % of A runs
