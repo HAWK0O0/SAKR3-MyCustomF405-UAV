@@ -40,6 +40,7 @@ from pymavlink import mavutil  # noqa: E402
 from analysis.family import rated_thrust, thrust_to_weight  # noqa: E402
 from analysis import labels  # noqa: E402
 from analysis.binlog import read_messages  # noqa: E402
+from analysis.diagnose import DIAG_FILE  # noqa: E402
 from analysis.truth import truth_frame  # noqa: E402
 from sitl_runner import DEFAULT_HOME  # noqa: E402
 
@@ -72,6 +73,9 @@ def export_run(rd: str | Path, group: str | None = None, headline: str | None = 
     man = json.loads((rd / "manifest.json").read_text())
     met = json.loads((rd / "metrics.json").read_text())
     summ, metrics = met["summary"], met["metrics"]
+    df = rd / DIAG_FILE                  # what was at its limit (analysis/diagnose.py; written by batch.py)
+    diag = json.loads(df.read_text())["columns"] if df.exists() else {}
+    metrics = {**metrics, **{k: v for k, v in diag.items() if k != "cause_motor" and not isinstance(v, str)}}
     sc, loop, hand = man["scenario"], man.get("loop") or {}, man["handover"]
     t0_ms = loop.get("t0_ms")
     o = np.asarray(hand["origin_ned"] or (0.0, 0.0, 0.0), float)   # handover point, EKF frame (NED)
@@ -174,8 +178,11 @@ def export_run(rd: str | Path, group: str | None = None, headline: str | None = 
     if loop.get("trip"):
         ev.append({"t": loop["trip_t"], "kind": "trip", "raw": loop["trip"],
                    "label": labels.fill(labels.L("外环停止：{w}", "outer loop stopped: {w}"), w=labels.trip_text(loop["trip"]))})
+        ct = labels.cause_text(diag)
+        if ct is not None:
+            ev[-1]["label"] = labels.fill(labels.L("{w}；原因：{c}", "{w}; cause: {c}"), w=ev[-1]["label"], c=ct)
     out["events"] = sorted(ev, key=lambda e: e["t"])
-    out["text"] = labels.run_text(sc, summ, metrics, loop, hand.get("hover_thrust"), out["events"])
+    out["text"] = labels.run_text(sc, summ, metrics, loop, hand.get("hover_thrust"), out["events"], diag)
     hp = headline or next(iter(sc.get("pass") or {}), "iae_m_s")
     out["group_info"] = {"name": sc.get("name"), "headline": labels.headline_info(sc, hp),
                          "attrs": labels.group_attrs(sc), "summary": out["text"]["summary"]}

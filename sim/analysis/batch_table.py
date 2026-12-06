@@ -90,7 +90,7 @@ def early_runs(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
     e = df[~completed(df)]
-    cols = [c for c in ("run_id", "outcome", "t_end_s", "reason", "iae_m_s", "landed") if c in e]
+    cols = [c for c in ("run_id", "outcome", "t_end_s", "reason", "cause", "cause_motor", "iae_m_s", "landed") if c in e]
     return e[cols].rename(columns={"iae_m_s": "iae_until_end_m_s"}).reset_index(drop=True)
 
 

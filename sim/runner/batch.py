@@ -7,7 +7,8 @@ after another; the longest runs (by estimated wall time) start first. Outer loop
 separate processes, not threads, so one loop's Python work never delays another's (GIL).
 Results:
   ~/uavsim_runs/<batch>/<run_id>/    everything per run (runner/run.py)
-  sim/results/<batch>/runs.csv       one row per run: group, repeat, overrides, outcome, pass, metrics
+  sim/results/<batch>/runs.csv       one row per run: group, repeat, overrides, outcome, pass, metrics, and
+                                     what was at its limit (analysis/diagnose.py; also <run dir>/diagnosis.json)
   sim/results/<batch>/summary.csv|md one row per sweep point (seed pooled): planned / completed / passed /
                                      landed counts, mean +- sd over completed runs (analysis/batch_table.py)
   sim/results/<batch>/early.csv      runs that ended early: end time and reason
@@ -47,6 +48,7 @@ import yaml  # noqa: E402
 from analysis.batch_table import early_runs, flag, summarize, to_markdown  # noqa: E402
 from client.laws import source_sha256  # noqa: E402
 from runner import manifest as mf  # noqa: E402
+from analysis.diagnose import load_or_diagnose  # noqa: E402
 from runner.run import reanalyze, run_scenario  # noqa: E402
 from runner.scenario import RunSpec, expand_batch, scenario_hash  # noqa: E402
 from runner.seed import build as build_seed_shim  # noqa: E402
@@ -91,10 +93,15 @@ def _stored(batch: str, spec: RunSpec) -> dict:
     return json.loads((RUNS_ROOT / batch / spec.run_id / "metrics.json").read_text())["summary"]
 
 
+def _with_diag(batch: str, run_id: str, summary: dict) -> dict:
+    """The run's summary row plus its diagnosis for this analysis version (analysis/diagnose.py)."""
+    return {**summary, **load_or_diagnose(RUNS_ROOT / batch / run_id, mf.analysis_info()["sha256"])}
+
+
 def _work(batch: str, spec: RunSpec, action: str = "fly", retries: int = 1) -> dict:
     log = lambda s: print(f"[{spec.run_id}] {s}", flush=True)  # noqa: E731
     if action == "reanalyze":
-        s = reanalyze(RUNS_ROOT / batch / spec.run_id, log)
+        s = _with_diag(batch, spec.run_id, reanalyze(RUNS_ROOT / batch / spec.run_id, log))
         s["resumed"] = "reanalyzed"
         return s
     for attempt in range(retries + 1):
@@ -102,6 +109,7 @@ def _work(batch: str, spec: RunSpec, action: str = "fly", retries: int = 1) -> d
         if s["outcome"] != "error":
             break
         log(f"attempt {attempt + 1} failed: {s['reason']}")
+    s = _with_diag(batch, spec.run_id, s)
     s["attempts"] = attempt + 1
     s["instance"] = _slot
     return s
@@ -141,7 +149,8 @@ def run_batch(path: str | Path, workers: int | None = None, base_instance: int =
     for s in specs:
         action, why = _previous(meta["name"], s) if resume else ("fly", "")
         if action == "reuse":
-            rows[s.run_id] = _row(s, {**_stored(meta["name"], s), "resumed": "reused"})
+            rows[s.run_id] = _row(s, {**_with_diag(meta["name"], s.run_id, _stored(meta["name"], s)),
+                                      "resumed": "reused"})
             resumed["reused"] += 1
             continue
         if action == "reanalyze":

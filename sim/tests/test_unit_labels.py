@@ -26,7 +26,8 @@ est_drift_v_m max_tilt_deg clamped_frac thrust_p50 thrust_p99 client_ms_p50 clie
 hold_rms_h_m hold_rms_v_m traj_rms_m traj_rms_h_m traj_rms_v_m traj_max_m cmd_rate_hz cmd_gap_p99_ms cmd_gap_max_ms
 lat_p50_ms lat_p95_ms lat_max_ms lat_matched_frac speedup_fc_aspd speedup_achieved
 seg0_final_err_m seg0_final_std_m seg3_rise_s seg3_overshoot_pct seg3_settled seg3_settle_s seg3_cross_max_m
-ev0_max_dev_m ev2_recover_s""".split()
+ev0_max_dev_m ev2_recover_s ev0_margin_pwm mot_sat_frac mot_sat_motor mot_sat_first_s law_lim_frac law_lim_first_s
+fc_thrust_loss_s""".split()
 
 
 def scenario(task_file: str | None = None, **over) -> dict:

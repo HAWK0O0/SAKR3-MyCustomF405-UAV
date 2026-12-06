@@ -241,6 +241,33 @@ def trip_text(reason: str | None) -> dict:
     return same(reason or "?")
 
 
+# What was at its limit when a run stopped early (analysis/diagnose.py: cause, cause_motor, first times)
+LIMIT_CAUSES = {
+    "motor_limit": L("电机输出到顶", "motor at its ceiling"),
+    "law_limit": L("控制律推力到上限", "the law's thrust at its limit"),
+    "motor_and_law_limit": L("电机输出和控制律推力都到上限", "motor and the law's thrust both at their limit"),
+}
+
+
+def cause_text(diag: dict | None) -> dict | None:
+    """Why the vehicle could not stay inside the limits, in plain words; None without a diagnosed cause."""
+    d = diag or {}
+    cause, m = d.get("cause") or "", d.get("cause_motor") or 0
+    if cause == "motor_limit":
+        return L(f"{m} 号电机输出到顶，飞机没有更多推力", f"motor {m} at its ceiling: the vehicle had no more thrust")
+    if cause == "law_limit":
+        return L("控制律的推力指令停在它自己的上限，电机并未到顶", "the law's thrust command sat at its own limit; no motor was at its ceiling")
+    if cause == "motor_and_law_limit":
+        tm, tl = d.get("mot_sat_first_s"), d.get("law_lim_first_s")
+        if is_num(tm) and is_num(tl):
+            first = (L(f"电机先到（{tm:.1f} s，控制律 {tl:.1f} s）", f"the motor first ({tm:.1f} s, the law {tl:.1f} s)") if tm <= tl else
+                     L(f"控制律先到（{tl:.1f} s，电机 {tm:.1f} s）", f"the law first ({tl:.1f} s, the motor {tm:.1f} s)"))
+        else:
+            first = L("先后不明", "order unknown")
+        return fill(L(f"{m} 号电机输出到顶，控制律推力指令也到了上限，{{f}}", f"motor {m} at its ceiling and the law's thrust command at its limit, {{f}}"), f=first)
+    return None
+
+
 # ---------------------------------------------------------------- tasks
 
 TASKS = {
@@ -416,7 +443,8 @@ class Spec:
     group: str
     help: dict                   # may use {band} (settling band [m]) and {win} (final window [s])
     scale: float = 1.0           # shown value = stored value * scale (fractions as %)
-    kind: str = ""               # what a NaN means: "recover" | "rise" | "settle"; "flag" = yes / no
+    kind: str = ""               # what a NaN means: "recover" | "rise" | "settle" | "never"; "flag" = yes / no;
+                                 # "motor" = a motor number (0 = none)
     ctx: str = ""                # "seg" | "ev": the index names a segment / an event
 
 
@@ -464,6 +492,10 @@ SPECS = (
     Spec(r"ev(?P<i>\d+)_recover_s", L("恢复时间", "Recovery time"), "s", "event",
          L("扰动后回到原位置 ±{band:g} m 以内并不再离开所用的时间", "time until the vehicle is back within {band:g} m of where it was, for good"),
          kind="recover", ctx="ev"),
+    Spec(r"ev(?P<i>\d+)_margin_pwm", L("推力余量", "Thrust margin"), "µs", "event",
+         L("扰动后最弱的电机还能比悬停输出高多少（PWM）；接近 0 或为负时保不住高度",
+           "how far the weakest motor can still go above its hover output after the disturbance (PWM); near or below 0 the altitude cannot be held"),
+         ctx="ev"),
 
     Spec(r"est_err_h_rms_m", L("EKF 水平位置误差", "EKF position error, horizontal"), "m", "est",
          L("飞控估计的位置与仿真真值的水平距离（RMS）", "horizontal distance between the FC's estimate and the simulator's truth (RMS)")),
@@ -478,8 +510,21 @@ SPECS = (
 
     Spec(r"max_tilt_deg", L("最大倾角", "Largest tilt"), "°", "act",
          L("机体实际倾斜的最大角度（相对竖直）", "largest true tilt from the vertical")),
-    Spec(r"clamped_frac", L("指令被限幅的时间占比", "Share of commands clamped"), "%", "act",
-         L("控制律的输出超出倾角或推力限制、被安全层截断的步数占比", "share of control steps in which the supervisor had to limit tilt or thrust"), scale=100),
+    Spec(r"clamped_frac", L("安全层限幅的时间占比", "Share of commands clamped by the supervisor"), "%", "act",
+         L("控制律的输出超出倾角或推力限制、被安全层截断的步数占比；控制律自己的限幅不算在内",
+           "share of control steps in which the supervisor had to limit tilt or thrust; the law's own limits are not counted"), scale=100),
+    Spec(r"law_lim_frac", L("控制律推力到上限的时间占比", "Share of time the law's thrust is at its limit"), "%", "act",
+         L("控制律输出的推力停在它自己的上下限（thrust_limits）的步数占比", "share of control steps whose thrust command sits at the law's own limits (thrust_limits)"), scale=100),
+    Spec(r"law_lim_first_s", L("控制律推力首次到上限", "Law's thrust first at its limit"), "s", "act",
+         L("控制律推力指令第一次在上限停留 0.5 s 的时刻（交接后）", "when the law's thrust command first stays at its limit for 0.5 s (after handover)"), kind="never"),
+    Spec(r"mot_sat_frac", L("电机输出到顶的时间占比", "Share of time a motor is at its ceiling"), "%", "act",
+         L("外环期间至少一个电机输出到达上限（MOT_SPIN_MAX）的时间占比", "share of outer-loop time with at least one motor output at its ceiling (MOT_SPIN_MAX)"), scale=100),
+    Spec(r"mot_sat_motor", L("最常到顶的电机", "Motor most often at its ceiling"), "", "act",
+         L("到顶次数最多的电机编号", "the motor at its ceiling most often"), kind="motor"),
+    Spec(r"mot_sat_first_s", L("电机首次到顶", "Motor first at its ceiling"), "s", "act",
+         L("第一次有电机在上限停留 0.5 s 的时刻（交接后）", "when a motor first stays at its ceiling for 0.5 s (after handover)"), kind="never"),
+    Spec(r"fc_thrust_loss_s", L("飞控报告推力损失", "FC reports thrust loss"), "s", "act",
+         L("飞控发出“Potential Thrust Loss”的时刻：电机到顶 1 s 而飞机仍在下降", "when the FC sent \"Potential Thrust Loss\": a motor at its ceiling for 1 s while the vehicle sinks"), kind="never"),
     Spec(r"thrust_p50", L("推力指令 · 中位数", "Thrust command, median"), "", "act",
          L("归一化总推力指令（0–1）的中位数，接近悬停所需推力", "median of the normalised collective thrust command (0–1), close to the hover thrust")),
     Spec(r"thrust_p99", L("推力指令 · 峰值（99 分位）", "Thrust command, peak (99th percentile)"), "", "act",
@@ -568,9 +613,11 @@ class Context:
         s, _ = find_spec(key)
         if s is not None and s.kind == "flag":
             return L("—", "—") if not is_num(v) else L("是", "yes") if v else L("否", "no")
+        if s is not None and s.kind == "motor":
+            return L("—", "—") if not is_num(v) else L("无", "none") if v == 0 else L(f"{int(v)} 号", f"motor {int(v)}")
         if not is_num(v):
             return {"recover": L("未恢复", "not recovered"), "rise": L("未到达", "not reached"),
-                    "settle": L("未稳定", "not settled")}.get(s.kind if s else "", L("—", "—"))
+                    "settle": L("未稳定", "not settled"), "never": L("没有发生", "never")}.get(s.kind if s else "", L("—", "—"))
         return same(with_unit(num(v * (s.scale if s else 1.0)), s.unit if s else ""))
 
     def bound(self, key: str, ub) -> dict:
@@ -669,7 +716,8 @@ def checks(sc: dict, metrics: dict, completed: bool, trip_t: float | None = None
     return out
 
 
-def verdict(summ: dict, chk: list[dict], loop: dict | None, events: list[dict] | None = None) -> dict:
+def verdict(summ: dict, chk: list[dict], loop: dict | None, events: list[dict] | None = None,
+            diag: dict | None = None) -> dict:
     """The run's result as one headline and one sentence.
 
     state: pass | fail (flew the whole run, a bound is not met) | trip (stopped early) | error
@@ -712,6 +760,9 @@ def verdict(summ: dict, chk: list[dict], loop: dict | None, events: list[dict] |
                           te=e["t"], e=e["label"], tt=t_trip, w=why)
         else:
             detail = fill(L("{tt:.1f} s {w}，外环停止。", "{tt:.1f} s: {w}; the outer loop stopped."), tt=t_trip, w=why)
+        ct = cause_text(diag)
+        if ct is not None:
+            detail = join([detail, fill(L("原因：{c}。", "Cause: {c}."), c=ct)], "", " ")
     else:
         state, head = "error", L("运行出错", "Run failed")
         detail = fill(L("没有得到可用的飞行：{r}", "No usable flight: {r}"), r=str(summ.get("reason") or "?"))
@@ -764,7 +815,7 @@ def all_metrics(sc: dict, metrics: dict) -> list[dict]:
             for g, items in by.items() if items]
 
 
-def causes(summ: dict, chk: list[dict], loop: dict | None) -> list[dict]:
+def causes(summ: dict, chk: list[dict], loop: dict | None, diag: dict | None = None) -> list[dict]:
     """Why a run did not pass, as countable categories: {"id", "name"}; [] for a passed run.
 
     A run that stopped early counts only its trip reason (the bounds it then misses follow from the
@@ -777,6 +828,10 @@ def causes(summ: dict, chk: list[dict], loop: dict | None) -> list[dict]:
         return [{"id": "error", "name": L("运行出错", "run failed")}]
     if outcome == "trip":
         k = trip_kind((loop or {}).get("trip") or summ.get("reason"))
+        c = (diag or {}).get("cause") or ""
+        if c in LIMIT_CAUSES:
+            return [{"id": f"trip:{k}:{c}", "name": fill(L("提前中止：{w}（{c}）", "stopped early: {w} ({c})"),
+                                                         w=TRIP_KINDS[k], c=LIMIT_CAUSES[c])}]
         return [{"id": "trip:" + k, "name": fill(L("提前中止：{w}", "stopped early: {w}"), w=TRIP_KINDS[k])}]
     out, seen = [], set()
     for c in chk:
@@ -787,11 +842,11 @@ def causes(summ: dict, chk: list[dict], loop: dict | None) -> list[dict]:
 
 
 def run_text(sc: dict, summ: dict, metrics: dict, loop: dict | None = None, hover_thrust=None,
-             events: list[dict] | None = None) -> dict:
+             events: list[dict] | None = None, diag: dict | None = None) -> dict:
     """Everything the viewer's info panel says about one run."""
     completed = bool(summ.get("completed", summ.get("outcome") == "ok"))
     chk = checks(sc, metrics, completed, (loop or {}).get("trip_t"))
     return {"title": task_title(sc.get("name")), "summary": summary(sc),
-            "verdict": verdict(summ, chk, loop, events), "checks": chk, "causes": causes(summ, chk, loop),
+            "verdict": verdict(summ, chk, loop, events, diag), "checks": chk, "causes": causes(summ, chk, loop, diag),
             "facts": facts(sc, hover_thrust, sc["run"].get("seed"), sc["run"].get("speedup")),
             "groups": all_metrics(sc, metrics)}
