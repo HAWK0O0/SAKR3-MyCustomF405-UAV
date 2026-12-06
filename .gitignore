@@ -1,6 +1,7 @@
 # Simulation outputs and local notes
 sim/results/
 sim/docs/
+sim/_tmp/
 
 # Python
 __pycache__/
