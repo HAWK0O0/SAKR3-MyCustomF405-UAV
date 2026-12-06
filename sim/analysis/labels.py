@@ -176,6 +176,8 @@ _TRIPS = (
     (r"controller fault: (?P<w>.*)", "fault"),
     (r"no state for (?P<s>[-\d.]+) s wall.*", "nostate"),
     (r"state gap (?P<s>[-\d.]+) s \(FC time\)", "gap"),
+    (r"state fault: non-finite state \((?P<w>.*)\)", "badstate"),
+    (r"attitude stale: (?P<s>[-\d.]+) s old \(FC time\)", "stale"),
     (r"FC left GUIDED \((?P<m>.*)\)", "left"),
 )
 
@@ -187,6 +189,7 @@ TRIP_KINDS = {
     "tilt": L("倾角超限", "tilt over the limit"),
     "fault": L("控制律出错", "the law failed"),
     "link": L("飞控状态中断", "state from the FC lost"),
+    "state": L("飞控状态数据异常", "bad state data from the FC"),
     "takeover": L("飞控被切出 GUIDED", "FC switched out of GUIDED"),
     "other": L("其他原因", "other reason"),
 }
@@ -206,7 +209,8 @@ def trip_kind(reason: str | None) -> str:
         if m:
             if kind == "alt":
                 return "alt_low" if _below(float(m["a"]), float(m["lo"]), float(m["hi"])) else "alt_high"
-            return {"nonfinite": "fault", "nostate": "link", "gap": "link", "left": "takeover"}.get(kind, kind)
+            return {"nonfinite": "fault", "nostate": "link", "gap": "link", "left": "takeover",
+                    "badstate": "state", "stale": "state"}.get(kind, kind)
     return "other"
 
 
@@ -236,6 +240,10 @@ def trip_text(reason: str | None) -> dict:
             return L(f"{float(g['s']):.2f} s 没有收到飞控状态（链路中断）", f"no state from the FC for {float(g['s']):.2f} s (link lost)")
         if kind == "gap":
             return L(f"飞控状态中断了 {float(g['s']):.2f} s", f"a {float(g['s']):.2f} s gap in the FC's state samples")
+        if kind == "badstate":
+            return L(f"飞控状态里有非数值（{g['w']}）", f"the FC's state has a non-finite value ({g['w']})")
+        if kind == "stale":
+            return L(f"姿态数据已 {float(g['s']):.2f} s 没有更新", f"the attitude is {float(g['s']):.2f} s old")
         if kind == "left":
             return L(f"飞控被切到 {g['m']} 模式（不是外环发出的），外环让出控制", f"the FC was switched to {g['m']} (not by the outer loop), which then stands down")
     return same(reason or "?")

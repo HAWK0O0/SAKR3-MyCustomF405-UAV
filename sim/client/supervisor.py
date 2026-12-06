@@ -7,9 +7,13 @@ Three kinds of protection, all independent of the control law:
   clamp : every command is limited before it is sent: total tilt (angle between the thrust axis and
           the vertical, acos(cos roll * cos pitch), the same measure the trip uses) and thrust range
   trip  : the outer loop stops and hands the vehicle back to an FC mode (default BRAKE, which
-          holds position without pilot input; then the test lands) when the state leaves the
-          safe box, the measured tilt is excessive, state messages stop, the controller faults, or
-          the FC itself has left GUIDED (pilot or FC failsafe took over; then no mode is commanded)
+          holds position without pilot input; then the test lands) when the state is not a finite
+          number in every field, leaves the safe box, the measured tilt is excessive, state messages
+          stop or the attitude goes stale (client/outer_loop.py), the controller faults, or the FC
+          itself has left GUIDED (pilot or FC failsafe took over; then no mode is commanded)
+
+A non-finite state must be caught first: every comparison with NaN is False, so a NaN attitude
+read as level (min(1.0, nan) is 1.0, tilt 0) and a NaN position as inside the fence.
 
 The horizontal fence trips on the *predicted stopping point* of the fallback mode, not only on
 the current position. ArduCopter 4.7 BRAKE (mode_brake.cpp -> AC_PosControl shape_vel_accel)
@@ -105,8 +109,19 @@ class Supervisor:
         out = Command(roll, pitch, cmd.yaw, thrust)
         return out, (roll, pitch, thrust) != (cmd.roll, cmd.pitch, cmd.thrust)
 
+    @staticmethod
+    def state_fault(s: State) -> str | None:
+        """Reason if any field of the state is not a finite number, else None."""
+        fields = (("x", s.pos[0]), ("y", s.pos[1]), ("z", s.pos[2]), ("vx", s.vel[0]), ("vy", s.vel[1]),
+                  ("vz", s.vel[2]), ("roll", s.roll), ("pitch", s.pitch), ("yaw", s.yaw))
+        bad = [f"{k}={v}" for k, v in fields if not isinstance(v, numbers.Real) or not math.isfinite(v)]
+        return f"state fault: non-finite state ({', '.join(bad)})" if bad else None
+
     def check(self, s: State) -> str | None:
         lim = self.lim
+        fault = self.state_fault(s)
+        if fault:
+            return fault
         r = math.hypot(s.pos[0] - self.centre[0], s.pos[1] - self.centre[1])
         sn, se = brake_stop_point(s.pos[:2], s.vel[:2], lim.brake_accel, lim.brake_jerk, lim.brake_delay_s)
         r_stop = math.hypot(sn - self.centre[0], se - self.centre[1])

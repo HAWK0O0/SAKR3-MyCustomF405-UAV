@@ -13,7 +13,9 @@ and on the real vehicle (companion computer on UART4 / SERIAL4). The few timers 
 too (1 Hz heartbeat, monitor durations). Missing state is checked twice: a gap between consecutive
 samples longer than state_timeout_s of FC time trips the loop; and if nothing arrives for
 state_timeout_s of wall time the link is taken as dead. On the real vehicle (or SITL at 1x) both are
-the same check. At speedup S the wall check is deliberately not divided by S: SITL pauses itself when
+the same check. A third covers the attitude, which arrives as its own message: a step whose latest
+ATTITUDE is older than state_timeout_s of FC time trips ("attitude stale") instead of flying on an
+old attitude while positions keep coming. At speedup S the wall check is deliberately not divided by S: SITL pauses itself when
 the client falls behind reading, so a wall gap is not a gap in simulated time (the first T5 version
 scaled it and tripped on scheduling hiccups under load).
 
@@ -169,7 +171,9 @@ class OuterLoop:
             last_t, last_state_wall = t, wall
             s = State(t, (msg.x, msg.y, msg.z), (msg.vx, msg.vy, msg.vz), att.roll, att.pitch, att.yaw)
             sp = self.setpoint_fn(t)
-            reason = sup.check(s)
+            att_age = (t_ms - att.time_boot_ms) / 1e3            # the attitude this step would use
+            reason = (f"attitude stale: {att_age:.3f} s old (FC time)" if att_age > sup.lim.state_timeout_s
+                      else sup.check(s))
             c0 = time.perf_counter()
             try:
                 cmd = self.law.step(s, sp, dt)

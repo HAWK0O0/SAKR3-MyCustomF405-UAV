@@ -143,6 +143,10 @@ def test_events_and_trips_in_plain_words():
     assert "非数值" in labels.trip_text("controller fault: non-finite command (thrust=nan)")["zh"]
     assert "ZeroDivisionError" in labels.trip_text("controller fault: ZeroDivisionError('x')")["en"]
     assert "链路" in labels.trip_text("no state for 0.412 s wall (link dead?)")["zh"]
+    assert "非数值（roll=nan）" in labels.trip_text("state fault: non-finite state (roll=nan)")["zh"]
+    assert labels.trip_kind("state fault: non-finite state (roll=nan)") == "state"
+    assert "0.32 s 没有更新" in labels.trip_text("attitude stale: 0.320 s old (FC time)")["zh"]
+    assert labels.trip_kind("attitude stale: 0.320 s old (FC time)") == "state"
     assert "BRAKE" in labels.trip_text("FC left GUIDED (BRAKE)")["zh"]
     assert labels.trip_text("something new") == {"zh": "something new", "en": "something new"}   # unknown: as it is
 

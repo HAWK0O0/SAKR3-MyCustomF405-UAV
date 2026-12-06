@@ -187,6 +187,41 @@ def test_non_numeric_command_reaches_the_fallback():
         assert len(link.kinds("attitude_target")) == 3 and link.kinds("mode") == [("mode", 17)]
 
 
+def test_non_finite_state_trips_in_the_supervisor():
+    """A NaN attitude used to read as level (min(1.0, nan) is 1.0, so the tilt was 0) and a NaN position
+    as inside the fence (nan > r is False): both passed the check."""
+    from client.controller import State
+    sup = Supervisor(SafetyLimits(), (0.0, 0.0))
+    good = State(0.0, (0.0, 0.0, -5.0), (0.0, 0.0, 0.0), 0.0, 0.0, 0.0)
+    assert sup.check(good) is None
+    for bad, field in ((good.__class__(0.0, (0.0, 0.0, -5.0), (0.0, 0.0, 0.0), NAN, 0.0, 0.0), "roll=nan"),
+                       (good.__class__(0.0, (0.0, 0.0, -5.0), (0.0, 0.0, 0.0), 0.0, math.inf, 0.0), "pitch=inf"),
+                       (good.__class__(0.0, (0.0, 0.0, -5.0), (0.0, 0.0, 0.0), 0.0, 0.0, NAN), "yaw=nan"),
+                       (good.__class__(0.0, (NAN, 0.0, -5.0), (0.0, 0.0, 0.0), 0.0, 0.0, 0.0), "x=nan"),
+                       (good.__class__(0.0, (0.0, 0.0, -5.0), (0.0, NAN, 0.0), 0.0, 0.0, 0.0), "vy=nan")):
+        reason = sup.check(bad)
+        assert reason == f"state fault: non-finite state ({field})", (field, reason)
+
+
+def test_nan_attitude_from_the_fc_trips_before_any_command():
+    bad_att = _msg("ATTITUDE", time_boot_ms=1000, roll=NAN, pitch=0.0, yaw=0.0)
+    link = FakeLink([bad_att] + [_pos(1000 + 20 * i) for i in range(5)])
+    res = _loop(link, ScriptedLaw(-1, None)).run(60.0)        # the PD law never reads the attitude
+    assert res.trip == "state fault: non-finite state (roll=nan)" and len(res.rows) == 1
+    assert link.kinds("attitude_target") == [] and link.kinds("mode") == [("mode", 17)]
+
+
+def test_stale_attitude_trips():
+    """Positions keep coming but the last ATTITUDE is from 1.000 s: the loop must not fly on it."""
+    link = FakeLink([_att(1000)] + [_pos(1000 + 20 * i) for i in range(30)])
+    res = _loop(link, ScriptedLaw(-1, None)).run(60.0)
+    assert res.trip == "attitude stale: 0.320 s old (FC time)", res.trip     # first sample past 0.3 s
+    assert len(res.rows) == 17 and [r["sent"] for r in res.rows] == [True] * 16 + [False]
+    assert len(link.kinds("attitude_target")) == 16 and link.kinds("mode") == [("mode", 17)]
+    fresh = FakeLink([m for i in range(30) for m in (_att(1000 + 20 * i), _pos(1000 + 20 * i))])
+    assert _loop(fresh, ScriptedLaw(-1, None)).run(0.5).trip is None           # a live stream never trips
+
+
 def test_numpy_scalar_command_is_not_a_fault():
     for cast in (np.float32, np.float64, np.int64):
         cmd = Command(cast(0), cast(0), cast(0), cast(1))
