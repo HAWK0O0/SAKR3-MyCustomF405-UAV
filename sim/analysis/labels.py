@@ -192,6 +192,12 @@ TRIP_KINDS = {
 }
 
 
+def _below(a: float, lo: float, hi: float) -> bool:
+    """An altitude trip at the floor, not the ceiling. The reason prints the altitude to 0.01 m, so 1.998 m
+    reads "2.00 m outside [2.0, 10.0]": decide by the nearer bound, not by a < lo."""
+    return a < (lo + hi) / 2
+
+
 def trip_kind(reason: str | None) -> str:
     """The trip reason as a category without numbers (a key of TRIP_KINDS), to count trips by cause."""
     reason = (reason or "").strip()
@@ -199,7 +205,7 @@ def trip_kind(reason: str | None) -> str:
         m = re.fullmatch(rx, reason)
         if m:
             if kind == "alt":
-                return "alt_low" if float(m["a"]) < float(m["lo"]) else "alt_high"
+                return "alt_low" if _below(float(m["a"]), float(m["lo"]), float(m["hi"])) else "alt_high"
             return {"nonfinite": "fault", "nostate": "link", "gap": "link", "left": "takeover"}.get(kind, kind)
     return "other"
 
@@ -214,7 +220,7 @@ def trip_text(reason: str | None) -> dict:
         g = m.groupdict()
         if kind == "alt":
             a, lo, hi = float(g["a"]), float(g["lo"]), float(g["hi"])
-            return (L(f"高度 {a:.2f} m，低于下限 {lo:g} m", f"altitude {a:.2f} m, below the {lo:g} m floor") if a < lo else
+            return (L(f"高度 {a:.2f} m，低于下限 {lo:g} m", f"altitude {a:.2f} m, below the {lo:g} m floor") if _below(a, lo, hi) else
                     L(f"高度 {a:.2f} m，高于上限 {hi:g} m", f"altitude {a:.2f} m, above the {hi:g} m ceiling"))
         if kind == "fence":
             return L(f"离中心 {float(g['r']):.2f} m、预计刹停在 {float(g['s']):.2f} m 处，超出 {float(g['f']):g} m 围栏",

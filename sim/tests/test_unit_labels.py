@@ -135,6 +135,9 @@ def test_events_and_trips_in_plain_words():
     assert labels.trip_text("altitude 1.96 m outside [2.0, 10.0]") == \
         {"zh": "高度 1.96 m，低于下限 2 m", "en": "altitude 1.96 m, below the 2 m floor"}
     assert "上限 10 m" in labels.trip_text("altitude 10.31 m outside [2.0, 10.0]")["zh"]
+    assert "低于下限 2 m" in labels.trip_text("altitude 2.00 m outside [2.0, 10.0]")["zh"]   # 1.998 m, printed 2.00
+    assert labels.trip_kind("altitude 2.00 m outside [2.0, 10.0]") == "alt_low"
+    assert labels.trip_kind("altitude 10.00 m outside [2.0, 10.0]") == "alt_high"
     assert "围栏" in labels.trip_text("fence: at 5.21 m, predicted stop 10.40 m from centre > 10.0 m")["zh"]
     assert "非数值" in labels.trip_text("controller fault: non-finite command (thrust=nan)")["zh"]
     assert "ZeroDivisionError" in labels.trip_text("controller fault: ZeroDivisionError('x')")["en"]
