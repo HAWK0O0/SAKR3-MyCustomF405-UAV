@@ -5,7 +5,11 @@
 # not ArduCopter's default "0.5 = hold altitude" climb-rate interpretation.
 GUID_OPTIONS    8
 # Without a new command for this long the FC levels the attitude target and switches to its
-# own climb-rate-zero altitude hold (mode_guided.cpp, angle_control_run). 3 s is the default.
-GUID_TIMEOUT    3
+# own climb-rate-zero altitude hold (mode_guided.cpp, angle_control_run; default 3 s, range 0.1-5).
+# Until then it flies the last tilt: at 10 deg that is 0.9 m/s and 0.2 m after 0.5 s, 5 m/s and 8 m after
+# the default 3 s. Horizontal velocity is not braked after levelling either way. Measured as the FC
+# logs command arrivals (GUIA, metric cmd_gap_max_ms), the longest gap in 968 SITL runs at loop speed 1x
+# was 27.5 ms. Check the real link the same way: rows.t_ms shows ~20 ms whatever the link does.
+GUID_TIMEOUT    0.5
 # The outer loop commands collective thrust itself; no FC tilt compensation (1/cos(tilt)) on top.
 ATC_ANGLE_BOOST 0

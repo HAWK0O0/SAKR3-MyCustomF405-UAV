@@ -195,6 +195,20 @@ def get_param(m, name: str, timeout: float = 5, retries: int = 3) -> float:
     raise TimeoutError(f"param {name} not received")
 
 
+def param_problems(m, required: dict[str, float]) -> list[str]:
+    """Read each required parameter back from the FC: one line per mismatch or missing name, [] if all match."""
+    out = []
+    for name, want in required.items():
+        try:
+            got = get_param(m, name)
+        except TimeoutError:
+            out.append(f"{name} not received")
+            continue
+        if abs(got - want) > 1e-4 * max(1.0, abs(want)):
+            out.append(f"{name}={got:g}, needs {want:g}")
+    return out
+
+
 def set_param(m, name: str, value: float, timeout: float = 5, retries: int = 3) -> float:
     """PARAM_SET and wait for the FC's PARAM_VALUE echo; returns the value the FC reports."""
     for _ in range(retries):

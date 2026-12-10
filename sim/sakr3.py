@@ -57,6 +57,17 @@ def param_check(fc_first: dict[str, float], paths) -> list[str]:
     return out
 
 
+def require_outer_loop_params(m):
+    """Before arming: the FC must already run with params/outer_loop.parm, read back over the link.
+
+    The real snapshot has GUID_OPTIONS 0, so the law's collective thrust (~0.4) would be read as a climb
+    rate below 0.5, i.e. a descent; with ATC_ANGLE_BOOST 1 the FC adds its own tilt compensation on top.
+    """
+    problems = mav.param_problems(m, parm_values([OUTER_LOOP_PARM]))
+    if problems:
+        raise RuntimeError("FC lacks params/outer_loop.parm, not arming: " + "; ".join(problems))
+
+
 def needs_ekf_origin(sitl: SitlInstance) -> bool:
     """No GPS in the parameter chain (GPS1_TYPE 0): the client has to set the EKF origin."""
     return parm_values(sitl.extra_defaults).get("GPS1_TYPE", 1) == 0

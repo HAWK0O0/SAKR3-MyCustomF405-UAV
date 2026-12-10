@@ -58,7 +58,8 @@ from runner.disturbance import GustProfile, gust_hook, push_params  # noqa: E402
 from runner.pilot import Pilot  # noqa: E402
 from runner.scenario import load_scenario, scenario_hash  # noqa: E402
 from runner.seed import sitl_env  # noqa: E402
-from sakr3 import OUTER_LOOP_PARM, fly_to_hover, needs_ekf_origin, param_check, sakr3_sitl  # noqa: E402
+from sakr3 import (OUTER_LOOP_PARM, fly_to_hover, needs_ekf_origin, param_check,  # noqa: E402
+                   require_outer_loop_params, sakr3_sitl)
 
 LOG_TYPES = ["GUIA", "MODE", "SIM", "SIM2", "ORGN", "PARM"]
 FC_PARAMS = ("GUID_OPTIONS", "GUID_TIMEOUT", "ATC_ANGLE_BOOST", "MOT_SPIN_MAX", "MOT_THST_HOVER",
@@ -152,6 +153,7 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
         sitl.start()
         m = mav.connect(sitl.connection)
         tx = mav.TxLog(m)
+        require_outer_loop_params(m)
         lpn, yaw0 = fly_to_hover(m, task["alt_m"], log, task["settle_s"], ekf_origin=ekf_origin)
         hover_fc = mav.get_param(m, "MOT_THST_HOVER")
         fc_out = mav.fc_thrust(m)                      # measured in every run, so all runs hand over alike

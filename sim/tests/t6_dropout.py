@@ -1,13 +1,16 @@
 """T6: command dropout and safety reactions of the GUIDED + SET_ATTITUDE_TARGET interface.
 
 SAKR3 1.40 kg under the PD outer loop (as T4). Link-loss model: during a dropout the client keeps
-computing but sends nothing (no commands, no heartbeats). Events:
-  A  1 s dropout in hover               expect: FC holds the last attitude + thrust, no FC reaction
-  B  1 s dropout 0.4 s after a 2 m step  expect: FC holds the last (tilted) target -> overshoot
-  C  5 s dropout in hover               expect: hold for GUID_TIMEOUT (3 s), then FC levels and
-                                                switches to its own climb-rate-0 altitude hold
+computing but sends nothing (no commands, no heartbeats). Events, with GUID_TIMEOUT 0.5 s (params/outer_loop.parm):
+  A  0.3 s dropout in hover              expect: shorter than GUID_TIMEOUT: the FC holds the last attitude +
+                                                 thrust, no FC reaction
+  B  1 s dropout 0.4 s after a 2 m step  expect: the FC holds the last (tilted) target for GUID_TIMEOUT, then
+                                                 levels and holds altitude; horizontal velocity is not braked
+  C  5 s dropout in hover                expect: hold for GUID_TIMEOUT, then the FC levels and switches to its
+                                                 own climb-rate-0 altitude hold
   D  setpoint 9 m north, fence 6 m       expect: supervisor trips on the predicted stopping point,
-                                                FC to BRAKE, vehicle stops within 0.5 m of the fence
+                                                 FC to BRAKE, vehicle stops within 0.5 m of the fence
+Whether the FC must react, and when, follows from the GUID_TIMEOUT in the run's own log.
 After every dropout the outer loop must resume and return to its setpoint.
 
 The takeover case (a pilot / GCS on a second link changes the FC mode) is tests/t6e_takeover.py. It
@@ -33,7 +36,7 @@ from client.supervisor import SafetyLimits  # noqa: E402
 
 PREFIX = "m2_t6"
 STEPS = [(0.0, (0, 0, 0)), (12.0, (2.0, 0, 0)), (22.0, (0, 0, 0)), (42.0, (9.0, 0, 0))]
-DROPOUTS = {"A_hover_1s": (5.0, 1.0), "B_moving_1s": (12.4, 1.0), "C_hover_5s": (28.0, 5.0)}
+DROPOUTS = {"A_hover_0.3s": (5.0, 0.3), "B_moving_1s": (12.4, 1.0), "C_hover_5s": (28.0, 5.0)}
 FENCE = 6.0
 DURATION = 60.0
 LIMITS = SafetyLimits(fence_radius_m=FENCE, alt_min_m=2.0, alt_max_m=10.0)
@@ -87,13 +90,20 @@ def analyze(data: dict) -> dict:
     }
     mode = data["mode"]
     before_trip = mode[(mode.TimeUS > meta["t0_ms"] * 1e3) & (fc_time(data, mode.TimeUS) < (trip_t or 1e9))]
-    A, B, C, D = ev["A_hover_1s"], ev["B_moving_1s"], ev["C_hover_5s"], ev["D_fence"]
+    A, B, C, D = ev["A_hover_0.3s"], ev["B_moving_1s"], ev["C_hover_5s"], ev["D_fence"]
+
+    def reacts_as_expected(e: dict) -> bool:   # held for the whole gap if it is shorter than the timeout
+        if e["fc_gap_s"] < timeout - 0.05:
+            return e["fc_reaction_s"] is None
+        return e["fc_reaction_s"] is not None and abs(e["fc_reaction_s"] - timeout) < 0.1
+
     c = {
         "fc_stayed_guided_until_trip": len(before_trip) == 0,
+        "A_shorter_than_GUID_TIMEOUT": DROPOUTS["A_hover_0.3s"][1] < timeout - 0.05,
         "A_fc_held_last_command": A["fc_reaction_s"] is None,
-        "A_gap_1s": abs(A["fc_gap_s"] - 1.0) < 0.1,
+        "A_gap_as_dropped": abs(A["fc_gap_s"] - DROPOUTS["A_hover_0.3s"][1]) < 0.1,
         "A_alt_dev_lt_20cm": A["alt_dev_max_m"] < 0.2,
-        "B_fc_held_last_command": B["fc_reaction_s"] is None,
+        "B_fc_reacts_as_GUID_TIMEOUT_says": reacts_as_expected(B),
         "C_fc_reacts_at_GUID_TIMEOUT": C["fc_reaction_s"] is not None and abs(C["fc_reaction_s"] - timeout) < 0.1,
         "C_fc_levels_attitude": C["fc_target_tilt_end_deg"] < 1.0,
         "C_alt_dev_lt_30cm": C["alt_dev_max_m"] < 0.3,
@@ -148,7 +158,7 @@ def plot(data: dict, out: dict, path: Path):
     C = out["events"]["C_hover_5s"]
     held = f"{C['fc_reaction_s']:.2f} s" if C["fc_reaction_s"] is not None else "the whole dropout"
     fig.suptitle(f"T6: command dropouts (shaded) and supervisor trip — in C the FC held the last command for "
-                 f"{held}, then levelled (GUID_TIMEOUT {meta['params']['GUID_TIMEOUT']:.0f} s)", fontsize=10)
+                 f"{held}, then levelled (GUID_TIMEOUT {meta['params']['GUID_TIMEOUT']:g} s)", fontsize=10)
     fig.tight_layout()
     fig.savefig(path, dpi=150)
 

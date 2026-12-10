@@ -20,7 +20,7 @@ from client.controller import PDPositionController  # noqa: E402
 from client.laws import hover_prior  # noqa: E402
 from client.outer_loop import OuterLoop, fc_took_over, monitor, step_schedule  # noqa: E402
 from client.supervisor import SafetyLimits, Supervisor  # noqa: E402
-from sakr3 import OUTER_LOOP_PARM, fly_to_hover, sakr3_sitl  # noqa: E402
+from sakr3 import OUTER_LOOP_PARM, fly_to_hover, require_outer_loop_params, sakr3_sitl  # noqa: E402
 
 RESULTS = SIM / "results"
 FRAMES = ("rows", "echo", "after", "guia", "mode")
@@ -36,6 +36,7 @@ def fly_outer_loop(run_name: str, instance: int, steps, duration: float, limits:
     try:
         sitl.start()
         m = mav.connect(sitl.connection)
+        require_outer_loop_params(m)
         lpn, yaw0 = fly_to_hover(m, alt, log)
         hover_fc = mav.get_param(m, "MOT_THST_HOVER")
         fc_out = mav.fc_thrust(m)

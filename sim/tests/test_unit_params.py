@@ -12,7 +12,9 @@ import hashlib
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 SIM = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM))
@@ -53,7 +55,7 @@ def test_flight_parm_leaves_out_what_other_files_own():
 
 def test_status_needs_a_read_back():
     need = parm_values([OUTER_LOOP_PARM])
-    assert need == {"GUID_OPTIONS": 8.0, "GUID_TIMEOUT": 3.0, "ATC_ANGLE_BOOST": 0.0}
+    assert need == {"GUID_OPTIONS": 8.0, "GUID_TIMEOUT": 0.5, "ATC_ANGLE_BOOST": 0.0}
     snap = {"GUID_OPTIONS": 0.0, "ATC_ANGLE_BOOST": 1.0}
     rows = ps.table(snap, {"GUID_OPTIONS": 8.0}, {"GUID_OPTIONS": 8.0}, need, None)
     g = next(r for r in rows if "`GUID_OPTIONS`" in r)
@@ -62,6 +64,42 @@ def test_status_needs_a_read_back():
     assert "8 (as needed)" in next(r for r in rows if "`GUID_OPTIONS`" in r)
     assert "1 (NOT as needed)" in next(r for r in rows if "`ATC_ANGLE_BOOST`" in r)
     assert "not in read-back" in next(r for r in rows if "`GUID_TIMEOUT`" in r)
+
+
+class _ParamFC:
+    """Answers PARAM_REQUEST_READ from a dict; a name it does not have gets no answer."""
+    target_system, target_component = 1, 1
+
+    def __init__(self, params: dict[str, float]):
+        self.params, self.asked = params, []
+        self.mav = SimpleNamespace(param_request_read_send=lambda sys_, comp, name, idx: self.asked.append(
+            name.decode()))
+
+    def recv_match(self, type=None, blocking=True, timeout=None):
+        name = self.asked[-1] if self.asked else None
+        if name in self.params:
+            return SimpleNamespace(param_id=name, param_value=self.params[name])
+        return None
+
+
+def test_outer_loop_params_are_read_back_before_arming():
+    from sakr3 import require_outer_loop_params
+    from client import mav
+    need = parm_values([OUTER_LOOP_PARM])
+    assert mav.param_problems(_ParamFC(dict(need)), need) == []
+    require_outer_loop_params(_ParamFC(dict(need)))                       # as loaded: no error
+    snapshot = {"GUID_OPTIONS": 0.0, "GUID_TIMEOUT": 3.0, "ATC_ANGLE_BOOST": 1.0}   # sakr-7.param as exported
+    assert mav.param_problems(_ParamFC(snapshot), need) == [
+        "GUID_OPTIONS=0, needs 8", "GUID_TIMEOUT=3, needs 0.5", "ATC_ANGLE_BOOST=1, needs 0"]
+    try:
+        require_outer_loop_params(_ParamFC(snapshot))
+        raise AssertionError("armed without the outer-loop parameters")
+    except RuntimeError as e:
+        assert "not arming" in str(e) and "GUID_OPTIONS=0" in str(e)
+    fc = _ParamFC({"GUID_OPTIONS": 8.0, "ATC_ANGLE_BOOST": 0.0})        # one name never answered
+    t0 = time.monotonic()
+    assert mav.param_problems(fc, need) == ["GUID_TIMEOUT not received"]
+    assert time.monotonic() - t0 < 6.0 and fc.asked.count("GUID_TIMEOUT") == 3   # 3 tries, 5 s in all
 
 
 def test_read_param_file_takes_both_formats():
