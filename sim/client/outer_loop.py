@@ -9,9 +9,9 @@ Who owns the vehicle: while the FC is in GUIDED the loop does. When the FC repor
 the loop did not command itself (pilot, GCS on another link, FC failsafe), the FC owns it: the loop
 stops, commands no mode, and sets LoopResult.fc_owned so that the caller sends nothing either (no LAND).
 so the loop is paced by FC time, not by a client timer: it runs unchanged at any SITL speedup
-and on the real vehicle (companion computer on UART4 / SERIAL4). The few timers it has are FC time
-too (1 Hz heartbeat, monitor durations). Missing state is checked twice: a gap between consecutive
-samples longer than state_timeout_s of FC time trips the loop; and if nothing arrives for
+and on the real vehicle (companion computer on the FC's USB port; SERIAL4 is the flow sensor). The few
+timers it has are FC time too (1 Hz heartbeat, monitor durations). Missing state is checked twice: a
+gap between consecutive samples longer than state_timeout_s of FC time trips the loop; and if nothing arrives for
 state_timeout_s of wall time the link is taken as dead. On the real vehicle (or SITL at 1x) both are
 the same check. A third covers the attitude, which arrives as its own message: a step whose latest
 ATTITUDE is older than state_timeout_s of FC time trips ("attitude stale") instead of flying on an
@@ -169,7 +169,8 @@ class OuterLoop:
                 break
             dt = 1.0 / STATE_HZ if last_t is None else min(max(t - last_t, 0.005), 0.1)
             last_t, last_state_wall = t, wall
-            s = State(t, (msg.x, msg.y, msg.z), (msg.vx, msg.vy, msg.vz), att.roll, att.pitch, att.yaw)
+            s = State(t, (msg.x, msg.y, msg.z), (msg.vx, msg.vy, msg.vz), att.roll, att.pitch, att.yaw,
+                      (att.rollspeed, att.pitchspeed, att.yawspeed))
             sp = self.setpoint_fn(t)
             att_age = (t_ms - att.time_boot_ms) / 1e3            # the attitude this step would use
             reason = (f"attitude stale: {att_age:.3f} s old (FC time)" if att_age > sup.lim.state_timeout_s
@@ -196,7 +197,7 @@ class OuterLoop:
             res.rows.append({
                 "t": t, "t_ms": t_ms, "att_age_ms": t_ms - att.time_boot_ms,
                 "x": s.pos[0], "y": s.pos[1], "z": s.pos[2], "vx": s.vel[0], "vy": s.vel[1], "vz": s.vel[2],
-                "roll": s.roll, "pitch": s.pitch, "yaw": s.yaw,
+                "roll": s.roll, "pitch": s.pitch, "yaw": s.yaw, "p": s.rate[0], "q": s.rate[1], "r": s.rate[2],
                 "sp_x": sp.pos[0], "sp_y": sp.pos[1], "sp_z": sp.pos[2], "sp_yaw": sp.yaw,
                 "sp_vx": sp.vel[0], "sp_vy": sp.vel[1], "sp_vz": sp.vel[2],
                 "sp_ax": sp.acc[0], "sp_ay": sp.acc[1], "sp_az": sp.acc[2],

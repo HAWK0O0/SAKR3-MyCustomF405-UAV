@@ -105,7 +105,8 @@ def _msg(typ, **kw):
 
 
 def _att(ms):
-    return _msg("ATTITUDE", time_boot_ms=ms, roll=0.0, pitch=0.0, yaw=0.0)
+    return _msg("ATTITUDE", time_boot_ms=ms, roll=0.0, pitch=0.0, yaw=0.0, rollspeed=0.0, pitchspeed=0.0,
+                yawspeed=0.0)
 
 
 def _pos(ms):
@@ -190,21 +191,25 @@ def test_non_numeric_command_reaches_the_fallback():
 def test_non_finite_state_trips_in_the_supervisor():
     """A NaN attitude used to read as level (min(1.0, nan) is 1.0, so the tilt was 0) and a NaN position
     as inside the fence (nan > r is False): both passed the check."""
+    from dataclasses import replace
+
     from client.controller import State
     sup = Supervisor(SafetyLimits(), (0.0, 0.0))
-    good = State(0.0, (0.0, 0.0, -5.0), (0.0, 0.0, 0.0), 0.0, 0.0, 0.0)
+    good = State(0.0, (0.0, 0.0, -5.0), (0.0, 0.0, 0.0), 0.0, 0.0, 0.0, (0.0, 0.0, 0.0))
     assert sup.check(good) is None
-    for bad, field in ((good.__class__(0.0, (0.0, 0.0, -5.0), (0.0, 0.0, 0.0), NAN, 0.0, 0.0), "roll=nan"),
-                       (good.__class__(0.0, (0.0, 0.0, -5.0), (0.0, 0.0, 0.0), 0.0, math.inf, 0.0), "pitch=inf"),
-                       (good.__class__(0.0, (0.0, 0.0, -5.0), (0.0, 0.0, 0.0), 0.0, 0.0, NAN), "yaw=nan"),
-                       (good.__class__(0.0, (NAN, 0.0, -5.0), (0.0, 0.0, 0.0), 0.0, 0.0, 0.0), "x=nan"),
-                       (good.__class__(0.0, (0.0, 0.0, -5.0), (0.0, NAN, 0.0), 0.0, 0.0, 0.0), "vy=nan")):
+    for bad, field in ((replace(good, roll=NAN), "roll=nan"),
+                       (replace(good, pitch=math.inf), "pitch=inf"),
+                       (replace(good, yaw=NAN), "yaw=nan"),
+                       (replace(good, pos=(NAN, 0.0, -5.0)), "x=nan"),
+                       (replace(good, vel=(0.0, NAN, 0.0)), "vy=nan"),
+                       (replace(good, rate=(0.0, 0.0, NAN)), "r=nan")):
         reason = sup.check(bad)
         assert reason == f"state fault: non-finite state ({field})", (field, reason)
 
 
 def test_nan_attitude_from_the_fc_trips_before_any_command():
-    bad_att = _msg("ATTITUDE", time_boot_ms=1000, roll=NAN, pitch=0.0, yaw=0.0)
+    bad_att = _msg("ATTITUDE", time_boot_ms=1000, roll=NAN, pitch=0.0, yaw=0.0, rollspeed=0.0, pitchspeed=0.0,
+                   yawspeed=0.0)
     link = FakeLink([bad_att] + [_pos(1000 + 20 * i) for i in range(5)])
     res = _loop(link, ScriptedLaw(-1, None)).run(60.0)        # the PD law never reads the attitude
     assert res.trip == "state fault: non-finite state (roll=nan)" and len(res.rows) == 1

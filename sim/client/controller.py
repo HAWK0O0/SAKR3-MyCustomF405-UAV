@@ -4,7 +4,8 @@ The interface every outer-loop law implements (later including RuleForge laws):
 
     cmd = law.step(state, setpoint, dt)
 
-    state    : State     position/velocity NED [m, m/s] from the FC's EKF, attitude [rad], FC time [s]
+    state    : State     position/velocity NED [m, m/s] from the FC's EKF, attitude [rad], body angular
+                         rates p/q/r [rad/s], FC time [s]
     setpoint : Setpoint  position NED [m], yaw [rad], and the reference's velocity / acceleration NED
                          [m/s, m/s^2] (zero for step tasks; a law may use them as feedforward or not)
     cmd      : Command   attitude target roll/pitch/yaw [rad] + normalized collective thrust [0..1]
@@ -30,6 +31,8 @@ class State:
     roll: float
     pitch: float
     yaw: float
+    rate: tuple[float, float, float]  # body angular rates p, q, r [rad/s] (ATTITUDE rollspeed/
+                                      # pitchspeed/yawspeed, the AHRS gyro); same message as roll/pitch/yaw
 
     @property
     def alt(self) -> float:

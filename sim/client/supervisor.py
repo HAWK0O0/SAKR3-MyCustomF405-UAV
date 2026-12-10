@@ -113,7 +113,8 @@ class Supervisor:
     def state_fault(s: State) -> str | None:
         """Reason if any field of the state is not a finite number, else None."""
         fields = (("x", s.pos[0]), ("y", s.pos[1]), ("z", s.pos[2]), ("vx", s.vel[0]), ("vy", s.vel[1]),
-                  ("vz", s.vel[2]), ("roll", s.roll), ("pitch", s.pitch), ("yaw", s.yaw))
+                  ("vz", s.vel[2]), ("roll", s.roll), ("pitch", s.pitch), ("yaw", s.yaw), ("p", s.rate[0]),
+                  ("q", s.rate[1]), ("r", s.rate[2]))
         bad = [f"{k}={v}" for k, v in fields if not isinstance(v, numbers.Real) or not math.isfinite(v)]
         return f"state fault: non-finite state ({', '.join(bad)})" if bad else None
 

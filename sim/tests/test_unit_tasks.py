@@ -83,7 +83,7 @@ def _old_pd_step(law: PDPositionController, s: State, sp: Setpoint, dt: float):
 
 
 def test_pd_unchanged_for_steps_and_uses_feedforward_when_given():
-    s = State(0.0, (0.3, -0.2, -5.1), (0.4, 0.1, -0.2), 0.0, 0.0, 0.0)
+    s = State(0.0, (0.3, -0.2, -5.1), (0.4, 0.1, -0.2), 0.0, 0.0, 0.0, (0.0, 0.0, 0.0))
     a = PDPositionController(0.58, PDGains())
     b = PDPositionController(0.58, PDGains())
     c1 = a.step(s, Setpoint((0.0, 0.0, -5.0), 0.0), 0.02)
@@ -93,7 +93,7 @@ def test_pd_unchanged_for_steps_and_uses_feedforward_when_given():
     f = _old_pd_step(law, s, Setpoint((0.0, 0.0, -5.0), 0.0), 0.02)
     assert math.isclose(c1.thrust, min(max(0.58 * f / G, 0.1), 0.9), rel_tol=1e-12)
     # pure feedforward: no error, reference accelerating north at 2 m/s^2 -> pitch forward (negative)
-    s0 = State(0.0, (0.0, 0.0, -5.0), (1.0, 0.0, 0.0), 0.0, 0.0, 0.0)
+    s0 = State(0.0, (0.0, 0.0, -5.0), (1.0, 0.0, 0.0), 0.0, 0.0, 0.0, (0.0, 0.0, 0.0))
     c = PDPositionController(0.58).step(s0, Setpoint((0.0, 0.0, -5.0), 0.0, (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)), 0.02)
     assert math.isclose(c.pitch, -math.atan2(2.0, G), rel_tol=1e-9)
 
