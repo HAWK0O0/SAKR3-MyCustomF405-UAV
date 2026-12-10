@@ -43,6 +43,7 @@ cd ~/ardupilot && ./waf copter
 
 | Path | Content |
 |---|---|
+| `algorithm_design_inputs.md` | for whoever designs the outer-loop law (Chinese): the task as the law sees it, which mocap and link numbers decide the design and why, the questions for the collaborator |
 | `sitl_runner.py` | starts a headless `arducopter` in its own run dir; same command line as `sim_vehicle.py` (`--model`, defaults chain `copter.parm[,copter-X.parm]`, `-I`, `--speedup`, `--home`), launched directly to avoid sim_vehicle's xterm under WSLg. MAVLink on `tcp:127.0.0.1:5760+10*instance` |
 | `airframes/sakr3_spec.yaml` | SAKR3 base airframe spec; every value tagged readme / estimate / ap_default |
 | `airframes/make_airframe.py` | SITL frame model for any (mass, thrust derate) point; hover-throttle predictor |
@@ -216,6 +217,7 @@ whether it gives a velocity; marker placement; the usable volume (fence and alti
 the EKF's in-flight yaw reset never fires); whether the IR strobes disturb the flow sensor; where the
 client runs (a ground PC on a USB tether or an onboard computer; neither fits the ELRS link); the real
 handover runner; the thresholds; and whether an EKF yaw reset should trip (now) or re-align.
+Which of these decide the design of the law, why, and where each is set in SITL: `algorithm_design_inputs.md`.
 
 Check flights (2026-12-10, `~/uavsim_runs/mocap_check/`, flight version `2f60d20b4b8e`; `runner/mocap_sim.py`
 and `runner/disturbance.py` now count in the flight version): figure 8 (`tasks/figure8.yaml`, up to 1.5 m/s),
