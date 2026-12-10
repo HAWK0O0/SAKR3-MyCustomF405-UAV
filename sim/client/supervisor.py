@@ -10,7 +10,9 @@ Three kinds of protection, all independent of the control law:
           holds position without pilot input; then the test lands) when the state is not a finite
           number in every field, leaves the safe box, the measured tilt is excessive, state messages
           stop or the attitude goes stale (client/outer_loop.py), the controller faults, or the FC
-          itself has left GUIDED (pilot or FC failsafe took over; then no mode is commanded)
+          itself has left GUIDED (pilot or FC failsafe took over; then no mode is commanded). With
+          motion capture as the state source (client/state_source.py) also when its newest sample is
+          too old or the FC's heading drifts away from the mocap heading (mocap_check)
 
 A non-finite state must be caught first: every comparison with NaN is False, so a NaN attitude
 read as level (min(1.0, nan) is 1.0, tilt 0) and a NaN position as inside the fence.
@@ -69,10 +71,15 @@ class SafetyLimits:
     brake_accel: float = 7.5         # BRAKE_MODE_DECEL_RATE_MSS (ArduCopter config.h)
     brake_jerk: float = 5.0          # PSC_NE_JERK
     brake_delay_s: float = 0.1       # mode switch + attitude lag
-    alt_min_m: float = 1.0           # trip: altitude above EKF origin
+    alt_min_m: float = 1.0           # trip: altitude above the state frame's zero (EKF origin / mocap)
     alt_max_m: float = 20.0
     max_att_deg: float = 45.0        # trip: measured tilt
-    state_timeout_s: float = 0.3     # trip: no new position sample for this long (wall clock)
+    state_timeout_s: float = 0.3     # trip: a gap this long between state samples (FC time), or nothing
+                                     # received for this long (wall time)
+    mocap_timeout_s: float = 0.15    # trip (state_source mocap): newest mocap sample older than this
+                                     # (FC time). TODO(mocap-real): 0.1-0.2 s once the frame rate is known
+    heading_drift_max_deg: float = 10.0   # trip (mocap): FC yaw - mocap yaw moved this far from its value
+                                          # at handover (ArduPilot's VISO pre-arm check also uses 10 deg)
 
 
 class Supervisor:
@@ -117,6 +124,21 @@ class Supervisor:
                   ("q", s.rate[1]), ("r", s.rate[2]))
         bad = [f"{k}={v}" for k, v in fields if not isinstance(v, numbers.Real) or not math.isfinite(v)]
         return f"state fault: non-finite state ({', '.join(bad)})" if bad else None
+
+    def mocap_check(self, rd, drift: float | None) -> str | None:
+        """Reason to trip on the mocap reading (client/state_source.Reading), else None. drift: FC yaw -
+        mocap yaw minus its handover value [rad], for a step with a new sample (None otherwise)."""
+        lim = self.lim
+        if rd.fault:
+            return f"mocap fault: {rd.fault}"
+        if rd.pos is None:
+            return "mocap lost: no sample"
+        if rd.age_s > lim.mocap_timeout_s:
+            return f"mocap lost: newest sample {rd.age_s:.3f} s old (limit {lim.mocap_timeout_s:g} s)"
+        if drift is not None and abs(math.degrees(drift)) > lim.heading_drift_max_deg:
+            return (f"heading drift {abs(math.degrees(drift)):.1f} deg > {lim.heading_drift_max_deg:g} "
+                    f"(FC yaw vs mocap yaw)")
+        return None
 
     def check(self, s: State) -> str | None:
         lim = self.lim

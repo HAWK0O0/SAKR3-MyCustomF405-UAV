@@ -8,6 +8,10 @@ the truth is shifted by the EKF origin's offset from SITL home, from ORGN (Type 
 vertically by the landed position instead when the origin was set by the client (profile B, no GPS).
 Metrics computed on this truth therefore include the EKF's estimation error, like a real flight
 judged by an external reference (motion capture / RTK).
+
+With motion capture as the outer loop's state source (scenario state_source mocap) the loop works in
+the mocap frame instead: SITL home NED rotated by the frame's yaw (runner/mocap_sim.py).
+truth_frame_mocap() gives the truth in that frame, exactly, from SIM2 (no ORGN, no rest shift).
 """
 from __future__ import annotations
 
@@ -69,10 +73,30 @@ def truth_frame(msgs: dict[str, pd.DataFrame], home: str, vertical_ref: str = "o
     return out
 
 
-def attach(rows: pd.DataFrame, truth: pd.DataFrame) -> pd.DataFrame:
-    """Truth interpolated at each control step's state time (rows.t_ms, FC clock): columns t_<name>."""
-    out = rows.drop(columns=[f"t_{k}" for k in ATTACHED], errors="ignore")   # re-analysis: attach again
+def truth_frame_mocap(msgs: dict[str, pd.DataFrame], frame: dict) -> pd.DataFrame:
+    """Full-rate truth in the SITL mocap frame (manifest state_source.frame): SIM2 relative to SITL home,
+    minus origin_ned, rotated by yaw_deg about the vertical; yaw - yaw_deg. Columns as truth_frame()."""
+    s2, sim = msgs["SIM2"], msgs["SIM"]
+    phi = math.radians(frame["yaw_deg"])
+    c, s = math.cos(phi), math.sin(phi)
+    o = np.asarray(frame.get("origin_ned") or (0.0, 0.0, 0.0), float)
+    n, e, d = s2.PN.values - o[0], s2.PE.values - o[1], s2.PD.values - o[2]
+    t = s2.TimeUS.values
+    out = pd.DataFrame({"TimeUS": t, "n": c * n + s * e, "e": -s * n + c * e, "d": d,
+                        "vn": c * s2.VN.values + s * s2.VE.values, "ve": -s * s2.VN.values + c * s2.VE.values,
+                        "vd": s2.VD.values, "aspd": s2.ASpdU.values})
+    for k in ("Roll", "Pitch"):
+        out[k.lower()] = np.radians(np.interp(t, sim.TimeUS.values, sim[k].values))
+    yaw = np.unwrap(np.radians(sim.Yaw.values)) - phi
+    out["yaw"] = np.interp(t, sim.TimeUS.values, yaw)
+    out.attrs["origin_offset_ned"] = o.tolist()
+    return out
+
+
+def attach(rows: pd.DataFrame, truth: pd.DataFrame, prefix: str = "t_") -> pd.DataFrame:
+    """Truth interpolated at each control step's state time (rows.t_ms, FC clock): columns <prefix><name>."""
+    out = rows.drop(columns=[f"{prefix}{k}" for k in ATTACHED], errors="ignore")   # re-analysis: attach again
     tq = rows.t_ms.values * 1e3
     for k in ATTACHED:
-        out[f"t_{k}"] = np.interp(tq, truth.TimeUS.values, truth[k].values)
+        out[f"{prefix}{k}"] = np.interp(tq, truth.TimeUS.values, truth[k].values)
     return out

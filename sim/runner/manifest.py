@@ -26,8 +26,8 @@ SIM = Path(__file__).resolve().parents[1]
 CODE_DIRS = ("client", "runner", "analysis", "airframes")
 CODE_FILES = ("sakr3.py", "sitl_runner.py", "tools/seed_preload.c")
 FLIGHT_DIRS = ("client", "airframes", "params")          # every file in them (not only *.py)
-FLIGHT_FILES = ("runner/run.py", "runner/pilot.py", "runner/seed.py", "sakr3.py", "sitl_runner.py",
-                "tools/seed_preload.c")
+FLIGHT_FILES = ("runner/run.py", "runner/pilot.py", "runner/seed.py", "runner/disturbance.py",
+                "runner/mocap_sim.py", "sakr3.py", "sitl_runner.py", "tools/seed_preload.c")
 ANALYSIS_DIRS = ("analysis",)
 
 

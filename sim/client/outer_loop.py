@@ -25,6 +25,15 @@ Reference counting still frees everything that is not in a cycle; gc is restored
 
 Everything the loop sees and sends is recorded (rows) together with the FC's own echo of the
 active target (ATTITUDE_TARGET), for latency / dropout analysis against the FC's GUIA log.
+
+State source. By default position and velocity are the FC's EKF (LOCAL_POSITION_NED). With a `state`
+(client/state_source.MocapState) they come from motion capture instead; LOCAL_POSITION_NED still
+triggers and times every step (and is logged as ekf_*). The law then works in mocap axes: its yaw is
+the FC's yaw minus yaw_offset (delta0, measured before handover), and the commanded yaw goes back out
+plus yaw_offset. Two more trips: the newest mocap sample is older than safety.mocap_timeout_s, and the
+heading offset has moved from delta0 by more than safety.heading_drift_max_deg (Supervisor.mocap_check).
+The SITL mocap is fed by a pymavlink message hook (runner/mocap_sim.py), not by this loop's recv_match:
+any message type this loop asks for that it does not handle would be taken as a position sample.
 """
 from __future__ import annotations
 
@@ -38,6 +47,7 @@ import numpy as np
 
 from . import mav
 from .controller import Command, Setpoint, State
+from .state_source import wrap_pi
 from .supervisor import Supervisor
 
 M = mav.M
@@ -90,8 +100,12 @@ class LoopResult:
 class OuterLoop:
     def __init__(self, m, law, supervisor: Supervisor, setpoint_fn: Callable[[float], Setpoint], *,
                  drop_fn: Callable[[float], bool] | None = None, fallback_mode: str | None = "BRAKE",
-                 step_hook: Callable[[float], None] | None = None, time_scale: float = 1.0, log=print):
+                 step_hook: Callable[[float], None] | None = None, time_scale: float = 1.0, log=print,
+                 state=None, yaw_offset: float = 0.0, delta0: float = 0.0):
         self.m, self.law, self.sup, self.setpoint_fn = m, law, supervisor, setpoint_fn
+        self.state = state                       # MocapState, or None: the FC's EKF (LOCAL_POSITION_NED)
+        self.yaw_offset = yaw_offset             # FC yaw - law yaw [rad] (delta0 if aligned, else 0)
+        self.delta0 = delta0                     # FC yaw - mocap yaw at handover [rad], for the drift trip
         self.time_scale = time_scale             # SITL speedup; 1 on the real vehicle
         self.drop_fn = drop_fn or (lambda t: False)
         self.step_hook = step_hook               # test-only event injection, called once per step
@@ -160,6 +174,8 @@ class OuterLoop:
             t_ms = msg.time_boot_ms
             if res.t0_ms is None:
                 res.t0_ms = t_ms
+                if self.state is not None:
+                    self.state.begin(t_ms)
             t = (t_ms - res.t0_ms) / 1e3
             if last_t is not None and t - last_t > sup.lim.state_timeout_s:   # before the duration check:
                 res.trip, res.trip_t = f"state gap {t - last_t:.3f} s (FC time)", t   # a gap that runs past
@@ -169,12 +185,25 @@ class OuterLoop:
                 break
             dt = 1.0 / STATE_HZ if last_t is None else min(max(t - last_t, 0.005), 0.1)
             last_t, last_state_wall = t, wall
-            s = State(t, (msg.x, msg.y, msg.z), (msg.vx, msg.vy, msg.vz), att.roll, att.pitch, att.yaw,
-                      (att.rollspeed, att.pitchspeed, att.yawspeed))
+            rates = (att.rollspeed, att.pitchspeed, att.yawspeed)
+            src_reason = rd = drift = None
+            if self.state is None:
+                s = State(t, (msg.x, msg.y, msg.z), (msg.vx, msg.vy, msg.vz), att.roll, att.pitch, att.yaw, rates)
+            else:
+                try:
+                    rd = self.state.step(t_ms)
+                    if rd.n_new and rd.pos is not None:
+                        drift = wrap_pi(wrap_pi(att.yaw - rd.yaw) - self.delta0)
+                    src_reason = sup.mocap_check(rd, drift)
+                except Exception as e:               # MocapState never raises; if it does, trip
+                    rd, src_reason = None, f"mocap fault: {e!r}"
+                ok = rd is not None and rd.pos is not None
+                s = State(t, rd.pos if ok else (msg.x, msg.y, msg.z), rd.vel if ok else (msg.vx, msg.vy, msg.vz),
+                          att.roll, att.pitch, wrap_pi(att.yaw - self.yaw_offset), rates)
             sp = self.setpoint_fn(t)
             att_age = (t_ms - att.time_boot_ms) / 1e3            # the attitude this step would use
             reason = (f"attitude stale: {att_age:.3f} s old (FC time)" if att_age > sup.lim.state_timeout_s
-                      else sup.check(s))
+                      else src_reason or sup.check(s))
             c0 = time.perf_counter()
             try:
                 cmd = self.law.step(s, sp, dt)
@@ -189,10 +218,11 @@ class OuterLoop:
             else:
                 cmd, clamped = sup.clamp(cmd)
             thrust32 = float(np.float32(cmd.thrust))   # exactly what the FC will log in GUIA.Thrust
+            yaw_fc = cmd.yaw if self.state is None else wrap_pi(cmd.yaw + self.yaw_offset)
             dropping = self.drop_fn(t)
             sent = reason is None and not dropping
             if sent:
-                mav.send_attitude_target(m, cmd.roll, cmd.pitch, cmd.yaw, thrust32, t_ms)
+                mav.send_attitude_target(m, cmd.roll, cmd.pitch, yaw_fc, thrust32, t_ms)
             wall_out = time.monotonic()
             res.rows.append({
                 "t": t, "t_ms": t_ms, "att_age_ms": t_ms - att.time_boot_ms,
@@ -207,6 +237,18 @@ class OuterLoop:
                 "wall_s": wall - wall0,                      # state sample parsed (wall clock)
                 "client_us": (wall_out - wall) * 1e6,        # parsed -> command sent (wall clock)
             })
+            if self.state is not None:                   # law's x..vz above are mocap; the FC's EKF here
+                ok = rd is not None and rd.pos is not None
+                res.rows[-1].update({
+                    "ekf_x": msg.x, "ekf_y": msg.y, "ekf_z": msg.z, "ekf_vx": msg.vx, "ekf_vy": msg.vy,
+                    "ekf_vz": msg.vz, "yaw_fc": att.yaw, "cmd_yaw_fc": yaw_fc,
+                    "mc_x": rd.raw_pos[0] if ok else math.nan, "mc_y": rd.raw_pos[1] if ok else math.nan,
+                    "mc_z": rd.raw_pos[2] if ok else math.nan, "mc_yaw": rd.yaw if ok else math.nan,
+                    "mc_t_ms": rd.sample_t_ms if ok else math.nan,
+                    "mc_age_ms": rd.age_s * 1e3 if ok else math.nan, "mc_new": rd.n_new if rd else 0,
+                    "hdg_drift_deg": math.degrees(drift) if drift is not None else math.nan})
+                if not ok:                               # no mocap state: the law had the EKF's, another
+                    res.rows[-1].update(dict.fromkeys(("x", "y", "z", "vx", "vy", "vz"), math.nan))   # frame
             if reason:
                 res.trip, res.trip_t = reason, t
                 break

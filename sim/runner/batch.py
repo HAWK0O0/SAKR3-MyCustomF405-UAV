@@ -106,8 +106,8 @@ def _work(batch: str, spec: RunSpec, action: str = "fly", retries: int = 1) -> d
         return s
     for attempt in range(retries + 1):
         s = run_scenario(spec.scenario, spec.run_id, batch, _slot, log)
-        if s["outcome"] != "error":
-            break
+        if s["outcome"] != "error" or str(s.get("reason") or "").startswith("handover refused"):
+            break                                      # a refused handover repeats with the same seed
         log(f"attempt {attempt + 1} failed: {s['reason']}")
     s = _with_diag(batch, spec.run_id, s)
     s["attempts"] = attempt + 1

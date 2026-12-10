@@ -25,6 +25,9 @@ sample (25 Hz FC time), after the step's command has been sent. With no server l
 go nowhere. An error in the publisher switches it off for the rest of the run; it never reaches the flight.
 
 Live is the FC's EKF estimate: the true position exists only in the .BIN log, after the flight.
+TODO: with state_source mocap the reference and the handover point are in the mocap frame while the live
+position is still the EKF in its own frame, so with frame_yaw_deg != 0 they do not line up live (the
+replay afterwards does, analysis/replay.py); publish the mocap position the law used instead.
 Runs go to the batch "live" (~/uavsim_runs/live/<run_id>), apart from the batch results.
 
 Datagrams (all carry the session id "sid"):

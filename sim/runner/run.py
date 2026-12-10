@@ -19,11 +19,20 @@ Everything belonging to a run goes into its own directory ~/uavsim_runs/<batch>/
   scenario.yaml         the fully resolved scenario
   scenario.parm         wind + extra parameters generated from it (last in the defaults chain)
   rows.csv.gz           one row per control step (state, setpoint, command) with truth attached
+  mocap.csv.gz          state_source mocap: every emulated mocap sample, measured and noise-free
   after.csv.gz          BRAKE hold / landing, from the monitor
   metrics.json          metrics + pass/fail
   manifest.json         firmware, parameter files, model, code and law hashes, seed, timing; the flight
                         version and the analysis version (runner/manifest.py)
 reanalyze() computes truth, metrics and verdicts again from the stored logs of a finished run.
+
+State source (scenario state_source): fc flies on the FC's EKF as before. mocap starts the SITL mocap
+emulator right after connecting (runner/mocap_sim.py; SIM_STATE truth, so it is warm long before
+takeoff), measures the heading offset delta0 = FC yaw - mocap yaw in a hover of align_window_s after
+the FC's own settle, refuses the handover (outcome "error", reason "handover refused: ...", not retried)
+on a stream fault, too few samples, a newest sample older than the mocap timeout, a delta that scatters
+or a delta0 far from the expected value, and hands over at the mocap position. Truth for the tracking
+metrics is then in the mocap frame (t_*), the EKF's error is judged in its own frame (te_*).
 
 Usage (WSL, venv active):  python sim/runner/run.py scenarios/t4_steps.yaml [--instance N] [--speedup X] [--seed S]
 """
@@ -46,15 +55,17 @@ import yaml  # noqa: E402
 
 from airframes.make_airframe import Variant, spin_max_for_derate  # noqa: E402
 from analysis.binlog import read_messages  # noqa: E402
-from analysis.metrics import evaluate_pass, run_metrics  # noqa: E402
-from analysis.truth import attach, truth_frame  # noqa: E402
+from analysis.metrics import evaluate_pass, mocap_metrics, run_metrics  # noqa: E402
+from analysis.truth import attach, truth_frame, truth_frame_mocap  # noqa: E402
 from client import mav  # noqa: E402
 from client.laws import hover_prior, make_law  # noqa: E402
-from client.outer_loop import OuterLoop, fc_took_over, monitor, step_schedule  # noqa: E402
+from client.outer_loop import STATE_HZ, OuterLoop, fc_took_over, monitor, step_schedule  # noqa: E402
+from client.state_source import MocapState, measure_heading_offset, wrap_pi  # noqa: E402
 from client.supervisor import SafetyLimits, Supervisor  # noqa: E402
 from client.trajectory import Trajectory, trajectory_schedule  # noqa: E402
 from runner import manifest as mf  # noqa: E402
 from runner.disturbance import GustProfile, gust_hook, push_params  # noqa: E402
+from runner.mocap_sim import SitlMocapStream  # noqa: E402
 from runner.pilot import Pilot  # noqa: E402
 from runner.scenario import load_scenario, scenario_hash  # noqa: E402
 from runner.seed import sitl_env  # noqa: E402
@@ -107,6 +118,41 @@ def setpoint_fn(task: dict, origin, yaw: float):
     return step_schedule(origin, yaw, [(s[0], tuple(s[1:])) for s in task["steps"]])
 
 
+def mocap_handover(m, state: MocapState, mc: dict, expect_deg: float | None, timeout_s: float,
+                   time_scale: float, log=print):
+    """Measure delta0 before handover and decide whether to hand over: (info for the manifest, Reading at
+    handover, reason to refuse or None). expect_deg: the expected delta0 [deg], None = not checked.
+    timeout_s: the newest sample may not be older than the loop's mocap timeout (the handover point would
+    be stale, and the loop would trip on its first step)."""
+    h = measure_heading_offset(m, state, mc["align_window_s"], time_scale)
+    rd = h["reading"]
+    expect = expect_deg
+    d = math.degrees(h["delta"])
+    info = {"delta0_deg": d, "sd_deg": h["sd_deg"], "n": h["n"], "expected_deg": expect,
+            "applied": bool(mc["align_heading"]), "yaw_fc": h["yaw_fc"],
+            "age_ms": None if rd is None or rd.pos is None else rd.age_s * 1e3, "ekf_ned": h["ekf_ned"]}
+    need = 0.5 * mc["align_window_s"] * min(mc["rate_hz"], STATE_HZ)   # one pair per step with a new sample
+    why = None
+    if rd is not None and rd.fault:
+        why = f"handover refused: mocap fault: {rd.fault}"
+    elif rd is None or rd.pos is None or h["n"] < need:
+        why = f"handover refused: too few mocap samples ({h['n']} in {mc['align_window_s']:g} s)"
+    elif rd.age_s > timeout_s:
+        why = f"handover refused: newest mocap sample {rd.age_s:.3f} s old (limit {timeout_s:g} s)"
+    elif h["sd_deg"] > mc["align_sd_max_deg"]:
+        why = f"handover refused: heading offset scatter {h['sd_deg']:.1f} deg > {mc['align_sd_max_deg']:g}"
+    elif expect is not None and abs(math.degrees(wrap_pi(math.radians(d - expect)))) > mc["offset_tol_deg"]:
+        why = f"handover refused: heading offset {d:.1f} deg, expected {expect:.1f}"
+    log(f"mocap: delta0 {d:+.2f} deg (sd {h['sd_deg']:.2f}, {h['n']} pairs, expected "
+        f"{'-' if expect is None else format(expect, 'g')})" + (f"; {why}" if why else ""))
+    return info, rd, why
+
+
+class HandoverRefused(RuntimeError):
+    """The mocap handover check said no: outcome "error" with the reason as it is, never retried (the same
+    seed would refuse again)."""
+
+
 def _num(v):
     return None if v is None or (isinstance(v, float) and not math.isfinite(v)) else v
 
@@ -143,6 +189,11 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
     if gust_prof is not None:
         pd.DataFrame(gust_prof.table()).to_csv(rd / "gusts.csv.gz", index=False)
 
+    ss = sc["state_source"]
+    mocap, mc = ss["type"] == "mocap", ss["mocap"]
+    mstream = mstate = heading = origin_ekf = None
+    yaw_ctl, yaw_offset, delta0 = None, 0.0, 0.0
+
     started = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     wall0 = time.monotonic()
     res = loop = m = pilot = tx = None
@@ -154,12 +205,29 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
         m = mav.connect(sitl.connection)
         tx = mav.TxLog(m)
         require_outer_loop_params(m)
+        if mocap:                                      # from now on, so it is warm by handover
+            mstream = SitlMocapStream(m, sitl.home, mc, seed, task["duration_s"])
+            mstate = MocapState(mstream, mc, sc["safety"]["mocap_timeout_s"])
+            mstream.start()
         lpn, yaw0 = fly_to_hover(m, task["alt_m"], log, task["settle_s"], ekf_origin=ekf_origin)
         hover_fc = mav.get_param(m, "MOT_THST_HOVER")
         fc_out = mav.fc_thrust(m)                      # measured in every run, so all runs hand over alike
         hover = hover_prior(sc["controller"]["hover_thrust"], hover_fc, fc_out["mean"])
         law, law_info = make_law(sc["controller"], hover)
         origin = (lpn.x, lpn.y, lpn.z)
+        yaw_ctl = yaw0
+        if mocap:                                      # law in mocap axes; origin and fence in the mocap frame
+            # SITL knows the bearing of the mocap +X axis: it is the emulated frame's rotation
+            expect = mc["offset_expect_deg"] if mc["offset_expect_deg"] is not None else mc["frame_yaw_deg"]
+            heading, rd0, refused = mocap_handover(m, mstate, mc, expect, sc["safety"]["mocap_timeout_s"],
+                                                   setup_speedup, log)
+            if refused:
+                raise HandoverRefused(refused)
+            # the EKF at the same step as rd0 (the replay maps the EKF into the mocap frame through it)
+            origin_ekf, origin = tuple(heading["ekf_ned"] or origin), tuple(rd0.pos)
+            delta0 = math.radians(heading["delta0_deg"])
+            yaw_offset = delta0 if mc["align_heading"] else 0.0
+            yaw_ctl = wrap_pi(yaw0 - yaw_offset)
         sup = Supervisor(SafetyLimits(**sc["safety"]), origin[:2])
         events = _event_hook(m, task["events"], applied, log, yaw0, sc["vehicle"]["derate"])
         if gust_prof is not None:
@@ -174,8 +242,8 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
             if pilot:
                 pilot.poll(t)
 
-        loop = OuterLoop(m, law, sup, setpoint_fn(task, origin, yaw0), step_hook=hook,
-                         time_scale=speedup, log=log)
+        loop = OuterLoop(m, law, sup, setpoint_fn(task, origin, yaw_ctl), step_hook=hook,
+                         time_scale=speedup, log=log, state=mstate, yaw_offset=yaw_offset, delta0=delta0)
         if setup_speedup != speedup:                   # SITL applies SIM_SPEEDUP on the next frame
             mav.set_param(m, "SIM_SPEEDUP", speedup)
         log(f"handover at alt {-lpn.z:.2f} m, hover thrust {hover:.4f}; outer loop {task['duration_s']} s "
@@ -200,12 +268,17 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
             m.set_mode(m.mode_mapping()["LAND"])
             after += monitor(m, 60.0, res.t0_ms, stop=lambda r: not r["armed"], time_scale=setup_speedup,
                              hook=watch)
+    except HandoverRefused as e:                       # SITL stops with the vehicle hovering in GUIDED;
+        error = str(e)                                 # the real runner must land it (TODO(mocap-real) 12)
+        log(f"ERROR {error}")
     except Exception:
         error = traceback.format_exc()
         log(f"ERROR {error.strip().splitlines()[-1]}")
     finally:
         if pilot is not None:
             pilot.close()
+        if mstream is not None:
+            mstream.close()
         if m is not None:
             m.close()
         sitl.stop()
@@ -217,6 +290,11 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
     if len(rows):
         rows.to_csv(rd / "rows.csv.gz", index=False)
     after.to_csv(rd / "after.csv.gz", index=False)
+    state_source = {"type": ss["type"]}
+    if mstream is not None:
+        pd.DataFrame(mstream.table()).to_csv(rd / "mocap.csv.gz", index=False)
+        state_source.update({"frame": mstream.frame(), "heading": heading, "stats": mstream.stats(),
+                             "taken": mstate.taken if mstate else None, "files": ["mocap.csv.gz"]})
     manifest = {
         "run_id": run_id, "batch": batch, "instance": instance, "started_utc": started, "wall_s": wall,
         "seed": seed, "speedup": speedup, "setup_speedup": setup_speedup, "scenario_sha256": scenario_hash(sc),
@@ -228,7 +306,8 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
         "sitl": {"home": sitl.home, "extra_defaults": list(sitl.extra_defaults)},
         "handover": {"origin_ned": origin, "yaw": yaw0, "hover_thrust": hover, "mot_thst_hover_fc": hover_fc,
                      "fc_thrust": fc_out,
-                     "ekf_origin_set": ekf_origin},
+                     "ekf_origin_set": ekf_origin, "yaw_ctl": yaw_ctl, "origin_ekf_ned": origin_ekf},
+        "state_source": state_source,
         "loop": None if res is None else {"t0_ms": res.t0_ms, "trip": res.trip, "trip_t": res.trip_t,
                                           "fault": res.fault, "end_reason": res.end_reason,
                                           "wall_s": res.wall_s, "fc_s": res.fc_s,
@@ -263,7 +342,13 @@ def _analyze(rd: Path, manifest: dict, rows: pd.DataFrame, after: pd.DataFrame, 
                     outcome, reason = "error", "params: " + "; ".join(param_problems)
             truth = truth_frame(msgs, manifest["sitl"]["home"],
                                 vertical_ref="rest" if handover["ekf_origin_set"] else "origin")
-            rows = attach(rows, truth)
+            ss_info = manifest.get("state_source") or {}
+            frame = ss_info.get("frame") if ss_info.get("type") == "mocap" else None
+            if frame:                                  # law flew in the mocap frame: track against that,
+                truth_ctl = truth_frame_mocap(msgs, frame)     # the EKF against its own frame (te_*)
+                rows = attach(attach(rows, truth_ctl), truth, prefix="te_")
+            else:
+                rows = attach(rows, truth)
             rows.to_csv(rd / "rows.csv.gz", index=False)
             traj = (Trajectory.from_config(task["trajectory"]) if task.get("type") == "trajectory" else None)
             metrics = run_metrics(rows, msgs["GUIA"], [[0.0, 0.0, 0.0, 0.0]] if traj else task["steps"],
@@ -273,6 +358,9 @@ def _analyze(rd: Path, manifest: dict, rows: pd.DataFrame, after: pd.DataFrame, 
             win = truth[(truth.TimeUS >= loop["t0_ms"] * 1e3) & (truth.TimeUS <= rows.t_ms.iloc[-1] * 1e3)]
             metrics["speedup_fc_aspd"] = float(win.aspd.mean()) if len(win) else float("nan")
             metrics["truth_origin_offset_m"] = truth.attrs["origin_offset_ned"]
+            if frame:
+                mlog = pd.read_csv(rd / "mocap.csv.gz") if (rd / "mocap.csv.gz").exists() else pd.DataFrame()
+                metrics.update(mocap_metrics(rows, mlog, truth_ctl, ss_info, loop["t0_ms"]))
         if bins and not sc["run"].get("keep_bin", True):
             for b in bins:
                 b.unlink()
@@ -301,6 +389,7 @@ def _analyze(rd: Path, manifest: dict, rows: pd.DataFrame, after: pd.DataFrame, 
                "fc_takeover": takeover["mode"] if takeover else "",
                "seed": manifest["seed"], "speedup": manifest["speedup"],
                "setup_speedup": manifest["setup_speedup"], "sensors": sc["environment"]["sensors"],
+               "state_source": (manifest.get("state_source") or {}).get("type", "fc"),
                "mass_kg": sc["vehicle"]["mass_kg"], "derate": sc["vehicle"]["derate"],
                "hover_thrust": handover["hover_thrust"],
                "fc_thrust": (handover.get("fc_thrust") or {}).get("mean"), "wall_s": manifest["wall_s"], "run_dir": str(rd),

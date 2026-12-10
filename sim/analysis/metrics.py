@@ -23,6 +23,9 @@ Events (task.events, pushes / parameter changes) at t_e, each up to the next eve
 Whole run: IAE (3D, horizontal, vertical) of the true error, hold RMS over all final windows,
 EKF-vs-truth error (RMS, max, and its drift from the first to the last second of the run), max true
 tilt, clamp fraction, and the interface (latency, FC command timing).
+State source mocap (mocap_metrics): the error of the state the law flew on against truth
+(state_err_*), the mocap sample age and losses, the heading offset at handover and its largest drift,
+and the emulator's own check, its noise-free samples against the logged truth (mocap_truth_err_*).
 """
 from __future__ import annotations
 
@@ -90,14 +93,17 @@ def run_metrics(rows: pd.DataFrame, guia: pd.DataFrame, steps, origin, duration:
     t = rows.t.values
     sp = rows[["sp_x", "sp_y", "sp_z"]].to_numpy()
     p = rows[["t_n", "t_e", "t_d"]].to_numpy()
-    est = rows[["x", "y", "z"]].to_numpy()
     e = p - sp
     eh, ev = np.hypot(e[:, 0], e[:, 1]), np.abs(e[:, 2])
     m["t_end_s"] = float(t[-1])
     m["iae_m_s"] = _trapz(np.linalg.norm(e, axis=1), t)
     m["iae_h_m_s"] = _trapz(eh, t)
     m["iae_v_m_s"] = _trapz(ev, t)
-    de = est - p                                   # EKF minus truth
+    # EKF minus truth. With mocap as the state source x/y/z are mocap; the EKF is in ekf_* and its
+    # truth (EKF frame) in te_*
+    ekf = "ekf_x" in rows and "te_n" in rows
+    est = rows[["ekf_x", "ekf_y", "ekf_z"] if ekf else ["x", "y", "z"]].to_numpy()
+    de = est - (rows[["te_n", "te_e", "te_d"]].to_numpy() if ekf else p)
     m["est_err_h_rms_m"] = _rms(np.hypot(*de[:, :2].T))
     m["est_err_v_rms_m"] = _rms(de[:, 2])
     m["est_err_h_max_m"] = float(np.hypot(*de[:, :2].T).max())
@@ -170,6 +176,52 @@ def run_metrics(rows: pd.DataFrame, guia: pd.DataFrame, steps, origin, duration:
                 m["lat_p95_ms"] = float(lat.latency_ms.quantile(0.95))
                 m["lat_max_ms"] = float(lat.latency_ms.max())
                 m["lat_matched_frac"] = len(lat) / max(int(rows.sent.sum()), 1)
+    return m
+
+
+def mocap_metrics(rows: pd.DataFrame, mlog: pd.DataFrame, truth: pd.DataFrame, info: dict,
+                  t0_ms: int | None) -> dict:
+    """State source mocap: how good the state the law flew on was, and the emulator's own check.
+
+    rows    with t_* truth in the mocap frame attached (x..vz are the law's mocap state)
+    mlog    mocap.csv.gz (runner/mocap_sim.py): every emulated sample, measured and noise-free (t*)
+    truth   truth_frame_mocap() at full rate
+    info    manifest state_source
+    """
+    m: dict = {}
+    if rows is None or rows.empty:
+        return m
+    st = rows[rows.x.notna()]                          # a step without a mocap state logs NaN there
+    if len(st):
+        d = st[["x", "y", "z"]].to_numpy() - st[["t_n", "t_e", "t_d"]].to_numpy()
+        m["state_err_h_rms_m"] = _rms(np.hypot(d[:, 0], d[:, 1]))
+        m["state_err_v_rms_m"] = _rms(d[:, 2])
+        dv = st[["vx", "vy", "vz"]].to_numpy() - st[["t_vn", "t_ve", "t_vd"]].to_numpy()
+        m["state_vel_err_rms_ms"] = _rms(np.linalg.norm(dv, axis=1))
+    sm = (info.get("stats") or {}).get("stamp_mismatch")
+    if sm is not None:
+        m["mocap_stamp_mismatch"] = float(sm)
+    if "mc_age_ms" in rows:
+        age = rows.mc_age_ms.dropna()
+        if len(age):
+            m["mocap_age_p50_ms"], m["mocap_age_max_ms"] = float(age.median()), float(age.max())
+    if "hdg_drift_deg" in rows and rows.hdg_drift_deg.notna().any():
+        m["heading_drift_max_deg"] = float(rows.hdg_drift_deg.abs().max())
+    hd = info.get("heading") or {}
+    if hd.get("delta0_deg") is not None:
+        m["heading_offset_deg"] = float(hd["delta0_deg"])
+        m["heading_align_sd_deg"] = float(hd["sd_deg"])
+    if mlog is not None and len(mlog) and t0_ms is not None:
+        w = mlog[(mlog.t_cap_ms >= t0_ms) & (mlog.t_cap_ms <= rows.t_ms.iloc[-1])]
+        if len(w):
+            m["mocap_drop_frac"] = float(w.dropped.astype(bool).mean())
+            tq = w.t_cap_ms.values * 1e3                # emulator check: noise-free sample vs SIM2 truth
+            en = w.tx.values - np.interp(tq, truth.TimeUS.values, truth.n.values)
+            ee = w.ty.values - np.interp(tq, truth.TimeUS.values, truth.e.values)
+            ed = w.tz.values - np.interp(tq, truth.TimeUS.values, truth.d.values)
+            eh = np.hypot(en, ee)
+            m["mocap_truth_err_h_rms_m"] = _rms(eh)
+            m["mocap_truth_err_max_m"] = float(np.sqrt(eh ** 2 + ed ** 2).max())
     return m
 
 

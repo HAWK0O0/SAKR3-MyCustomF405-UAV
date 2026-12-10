@@ -179,6 +179,10 @@ _TRIPS = (
     (r"state fault: non-finite state \((?P<w>.*)\)", "badstate"),
     (r"attitude stale: (?P<s>[-\d.]+) s old \(FC time\)", "stale"),
     (r"FC left GUIDED \((?P<m>.*)\)", "left"),
+    (r"mocap fault: (?P<w>.*)", "mocapfault"),
+    (r"mocap lost: no sample", "mocapnone"),
+    (r"mocap lost: newest sample (?P<s>[-\d.]+) s old \(limit (?P<l>[-\d.]+) s\)", "mocapold"),
+    (r"heading drift (?P<d>[-\d.]+) deg > (?P<l>[-\d.]+) \(FC yaw vs mocap yaw\)", "heading"),
 )
 
 
@@ -191,6 +195,8 @@ TRIP_KINDS = {
     "link": L("飞控状态中断", "state from the FC lost"),
     "state": L("飞控状态数据异常", "bad state data from the FC"),
     "takeover": L("飞控被切出 GUIDED", "FC switched out of GUIDED"),
+    "mocap": L("动捕数据中断", "motion capture lost"),
+    "heading": L("航向偏差漂移", "heading offset drifted"),
     "other": L("其他原因", "other reason"),
 }
 
@@ -210,7 +216,8 @@ def trip_kind(reason: str | None) -> str:
             if kind == "alt":
                 return "alt_low" if _below(float(m["a"]), float(m["lo"]), float(m["hi"])) else "alt_high"
             return {"nonfinite": "fault", "nostate": "link", "gap": "link", "left": "takeover",
-                    "badstate": "state", "stale": "state"}.get(kind, kind)
+                    "badstate": "state", "stale": "state", "mocapfault": "mocap", "mocapnone": "mocap",
+                    "mocapold": "mocap"}.get(kind, kind)
     return "other"
 
 
@@ -246,6 +253,16 @@ def trip_text(reason: str | None) -> dict:
             return L(f"姿态数据已 {float(g['s']):.2f} s 没有更新", f"the attitude is {float(g['s']):.2f} s old")
         if kind == "left":
             return L(f"飞控被切到 {g['m']} 模式（不是外环发出的），外环让出控制", f"the FC was switched to {g['m']} (not by the outer loop), which then stands down")
+        if kind == "mocapfault":
+            return L(f"动捕数据出错：{g['w']}", f"motion capture failed: {g['w']}")
+        if kind == "mocapnone":
+            return L("还没有收到动捕数据", "no motion capture sample yet")
+        if kind == "mocapold":
+            return L(f"最新的动捕数据已是 {float(g['s']):.2f} s 前的（上限 {float(g['l']):g} s）",
+                     f"the newest motion capture sample is {float(g['s']):.2f} s old (limit {float(g['l']):g} s)")
+        if kind == "heading":
+            return L(f"飞控航向与动捕航向之差偏离交接时的值 {float(g['d']):.1f}°（上限 {float(g['l']):g}°）",
+                     f"FC heading minus mocap heading moved {float(g['d']):.1f}° from its handover value (limit {float(g['l']):g}°)")
     return same(reason or "?")
 
 
@@ -295,6 +312,28 @@ _SHAPES = {"circle": L("圆", "circle"), "figure8": L("8 字", "figure-8")}
 SENSORS = {"gps": L("GPS + 气压计", "GPS + baro"), "flow": L("光流 + 测距（无 GPS）", "optical flow + rangefinder (no GPS)")}
 
 
+def state_source_text(sc: dict) -> dict:
+    """Where the outer loop's position and velocity come from (scenario state_source; older runs: the EKF)."""
+    ss = sc.get("state_source") or {}
+    if ss.get("type", "fc") != "mocap":
+        return L("飞控 EKF", "the FC's EKF")
+    mc = ss["mocap"]
+    zh, en = [f"动捕 {mc['rate_hz']:g} Hz、延迟 {mc['delay_s'] * 1e3:g} ms"], [f"motion capture, {mc['rate_hz']:g} Hz, {mc['delay_s'] * 1e3:g} ms delay"]
+    if mc.get("frame_yaw_deg"):                        # what sets mocap groups apart (defaults: none of it)
+        zh.append(f"坐标系转 {mc['frame_yaw_deg']:g}°"); en.append(f"frame turned {mc['frame_yaw_deg']:g}°")
+    if mc.get("align_heading") is False:
+        zh.append("不对齐航向"); en.append("heading not aligned")
+    if mc.get("drop_prob"):
+        zh.append(f"丢帧 {mc['drop_prob'] * 100:g}%"); en.append(f"{mc['drop_prob'] * 100:g}% frames lost")
+    if mc.get("burst_rate_hz"):
+        zh.append(f"遮挡 每 {1 / mc['burst_rate_hz']:g} s 一次"); en.append(f"occlusion every {1 / mc['burst_rate_hz']:g} s")
+    if mc.get("outages"):
+        zh.append(f"中断 {len(mc['outages'])} 次"); en.append(f"{len(mc['outages'])} outage(s)")
+    if mc.get("yaw_err_deg"):
+        zh.append(f"{mc['yaw_err_t_s']:g} s 起航向误差 {mc['yaw_err_deg']:g}°"); en.append(f"yaw error {mc['yaw_err_deg']:g}° from {mc['yaw_err_t_s']:g} s")
+    return L("、".join(zh), ", ".join(en))
+
+
 def task_title(name: str | None) -> dict:
     """Display name of a scenario; an unknown name is shown as it is."""
     return TASKS.get(name or "", same(name or "?"))
@@ -336,6 +375,8 @@ def summary(sc: dict) -> dict:
         parts.append(wind_text(env))
     if env.get("sensors") == "flow":
         parts.append(L("用光流 + 测距定位（无 GPS）", "position from optical flow + rangefinder (no GPS)"))
+    if (sc.get("state_source") or {}).get("type", "fc") == "mocap":
+        parts.append(L("外环的位置和速度取自动捕", "the outer loop takes position and velocity from motion capture"))
     evs = sorted(task.get("events") or [], key=lambda e: e["t_s"])
     if evs:
         parts.append(join([fill(L("{t:g} s {e}", "{e} at {t:g} s"), t=e["t_s"], e=event_text(e)) for e in evs], "，", ", "))
@@ -358,7 +399,7 @@ def group_attrs(sc: dict) -> dict:
     env, ctl = sc["environment"], sc["controller"]
     return {"sensors": SENSORS.get(env["sensors"], same(str(env["sensors"]))), "wind": wind_text(env),
             "law": law_text(ctl["law"], ctl.get("args")), "speed": speed_text(sc["run"]),
-            "prior": prior_text(ctl.get("hover_thrust", "fc"))}
+            "prior": prior_text(ctl.get("hover_thrust", "fc")), "state": state_source_text(sc)}
 
 
 def prior_text(hover_thrust) -> dict:
@@ -372,7 +413,8 @@ def prior_text(hover_thrust) -> dict:
 
 
 ATTRS = {"sensors": L("定位传感器", "Sensors"), "wind": L("风", "Wind"), "law": L("控制律", "Control law"),
-         "speed": L("仿真速度", "Sim speed"), "prior": L("告诉控制律的悬停推力", "Hover thrust given to the law")}   # names of the group_attrs() keys
+         "speed": L("仿真速度", "Sim speed"), "prior": L("告诉控制律的悬停推力", "Hover thrust given to the law"),
+         "state": L("外环状态来源", "Outer-loop state source")}   # names of the group_attrs() keys
 
 
 def group_titles(groups: dict) -> dict:
@@ -436,6 +478,7 @@ GROUPS = {
     "step": L("阶跃响应", "Step response"),
     "event": L("扰动响应", "Disturbance response"),
     "est": L("状态估计（EKF 对真值）", "State estimate (EKF vs truth)"),
+    "src": L("外环状态来源（动捕）", "Outer-loop state source (motion capture)"),
     "act": L("倾角与推力余量", "Tilt and thrust margin"),
     "link": L("指令链路", "Command link"),
     "run": L("运行", "Run"),
@@ -515,6 +558,32 @@ SPECS = (
          L("估计误差从第 1 秒到最后 1 秒的变化；光流定位时会随时间增长", "change of the estimate's error from the first to the last second; grows with optical flow")),
     Spec(r"est_drift_v_m", L("EKF 高度漂移", "EKF drift, altitude"), "m", "est",
          L("高度估计误差从第 1 秒到最后 1 秒的变化", "change of the altitude estimate's error from the first to the last second")),
+
+    Spec(r"state_err_h_rms_m", L("外环状态误差 · 水平", "Loop state error, horizontal"), "m", "src",
+         L("控制律用的位置（动捕，外推到这一步）与真实位置的水平距离（RMS）",
+           "horizontal distance between the position the law used (mocap, extrapolated to the step) and the true position (RMS)")),
+    Spec(r"state_err_v_rms_m", L("外环状态误差 · 垂直", "Loop state error, vertical"), "m", "src",
+         L("同上，高度（RMS）", "the same for the altitude (RMS)")),
+    Spec(r"state_vel_err_rms_ms", L("外环速度误差", "Loop velocity error"), "m/s", "src",
+         L("控制律用的速度（动捕位置差分滤波，或动捕软件给的速度）与真实速度之差（RMS）", "difference between the velocity the law used (filtered mocap difference, or the system's own velocity) and the true velocity (RMS)")),
+    Spec(r"mocap_age_p50_ms", L("动捕数据时延 · 中位数", "Mocap sample age, median"), "ms", "src",
+         L("每一步用的最新动捕样本距采集的时间（飞控时钟）", "time since capture of the newest mocap sample at each step (FC clock)")),
+    Spec(r"mocap_age_max_ms", L("动捕数据时延 · 最大", "Mocap sample age, largest"), "ms", "src",
+         L("同上，最旧的一次；超过动捕超时就中止", "the same, oldest; the loop stops above the mocap timeout")),
+    Spec(r"mocap_drop_frac", L("动捕丢帧率", "Mocap frames lost"), "%", "src",
+         L("外环期间丢失的动捕帧占比", "share of mocap frames lost during the outer loop"), scale=100),
+    Spec(r"heading_offset_deg", L("航向偏差（交接时）", "Heading offset at handover"), "°", "src",
+         L("交接前悬停时飞控航向减动捕航向的平均值；控制律按它把坐标轴转到动捕坐标系", "mean FC heading minus mocap heading in the hover before handover; the law's axes are turned by it into the mocap frame")),
+    Spec(r"heading_align_sd_deg", L("航向偏差离散度", "Heading offset scatter"), "°", "src",
+         L("测航向偏差时的圆标准差；过大不交接", "circular standard deviation while measuring the offset; no handover above the limit")),
+    Spec(r"heading_drift_max_deg", L("航向偏差最大漂移", "Largest heading offset drift"), "°", "src",
+         L("飞行中航向偏差离交接时的值最远的一次；超限就中止", "farthest the offset moved from its handover value in flight; the loop stops above the limit")),
+    Spec(r"mocap_truth_err_h_rms_m", L("动捕仿真自检 · 水平", "Mocap emulator check, horizontal"), "m", "src",
+         L("仿真动捕的无噪声样本与日志真值的水平差（RMS），应只有几毫米", "horizontal difference between the emulated mocap's noise-free samples and the logged truth (RMS); a few mm at most")),
+    Spec(r"mocap_truth_err_max_m", L("动捕仿真自检 · 最大", "Mocap emulator check, largest"), "m", "src",
+         L("同上，三维最大差", "the same, largest 3D difference")),
+    Spec(r"mocap_stamp_mismatch", L("动捕仿真真值配对失败", "Mocap emulator, unpaired truth points"), "", "src",
+         L("SIM_STATE 没能和同一轮的 LOCAL_POSITION_NED 配上的次数（这些真值点不用），应为 0", "passes whose SIM_STATE could not be paired with the LOCAL_POSITION_NED of the same pass (those truth points are not used); should be 0")),
 
     Spec(r"max_tilt_deg", L("最大倾角", "Largest tilt"), "°", "act",
          L("机体实际倾斜的最大角度（相对竖直）", "largest true tilt from the vertical")),
@@ -771,6 +840,10 @@ def verdict(summ: dict, chk: list[dict], loop: dict | None, events: list[dict] |
         ct = cause_text(diag)
         if ct is not None:
             detail = join([detail, fill(L("原因：{c}。", "Cause: {c}."), c=ct)], "", " ")
+    elif str(summ.get("reason") or "").startswith("handover refused"):
+        state, head = "error", L("动捕交接被拒", "Mocap handover refused")
+        detail = fill(L("交接前的动捕检查没有通过，外环没有接手：{r}", "The mocap check before handover failed; the outer loop never took over: {r}"),
+                      r=str(summ["reason"]))
     else:
         state, head = "error", L("运行出错", "Run failed")
         detail = fill(L("没有得到可用的飞行：{r}", "No usable flight: {r}"), r=str(summ.get("reason") or "?"))
@@ -804,6 +877,23 @@ def facts(sc: dict, hover_thrust=None, seed=None, speedup=None) -> list[dict]:
         rows.append({"name": L("噪声种子", "Noise seed"), "raw": "run.seed", "value": same(str(seed))})
     if is_num(speedup):
         rows.append({"name": L("外环段仿真倍速", "Speedup during the outer loop"), "raw": "run.speedup", "value": same(f"{speedup:g}×")})
+    ss = sc.get("state_source") or {}
+    if ss.get("type", "fc") == "mocap":                 # last, and only for mocap runs
+        mc = ss["mocap"]
+        loss = []
+        if mc["drop_prob"] > 0:
+            loss.append(L(f"单帧丢失 {mc['drop_prob'] * 100:g} %", f"{mc['drop_prob'] * 100:g} % single frames lost"))
+        if mc["burst_rate_hz"] > 0:
+            loss.append(L(f"遮挡 {mc['burst_rate_hz']:g} 次/s、平均 {mc['burst_mean_s']:g} s", f"occlusions {mc['burst_rate_hz']:g}/s, {mc['burst_mean_s']:g} s on average"))
+        if mc["outages"]:
+            loss.append(L(f"计划中断 {len(mc['outages'])} 次", f"{len(mc['outages'])} scheduled outage(s)"))
+        parts = [state_source_text(sc),
+                 L(f"噪声 {mc['noise_pos_m'] * 1e3:g} mm", f"{mc['noise_pos_m'] * 1e3:g} mm noise"),
+                 L(f"坐标系转 {mc['frame_yaw_deg']:g}°", f"frame rotated {mc['frame_yaw_deg']:g}°"),
+                 L("按航向偏差对齐" if mc["align_heading"] else "不对齐航向",
+                   "heading aligned" if mc["align_heading"] else "heading not aligned")] + loss
+        rows.append({"name": L("外环状态来源", "Outer-loop state source"), "raw": "state_source.mocap",
+                     "value": join(parts, "，", ", ")})
     return rows
 
 
@@ -833,6 +923,8 @@ def causes(summ: dict, chk: list[dict], loop: dict | None, diag: dict | None = N
     if outcome == "ok" and summ.get("pass"):
         return []
     if outcome == "error":
+        if str(summ.get("reason") or "").startswith("handover refused"):
+            return [{"id": "refused", "name": L("动捕交接被拒", "mocap handover refused")}]
         return [{"id": "error", "name": L("运行出错", "run failed")}]
     if outcome == "trip":
         k = trip_kind((loop or {}).get("trip") or summ.get("reason"))

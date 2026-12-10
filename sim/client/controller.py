@@ -4,8 +4,8 @@ The interface every outer-loop law implements (later including RuleForge laws):
 
     cmd = law.step(state, setpoint, dt)
 
-    state    : State     position/velocity NED [m, m/s] from the FC's EKF, attitude [rad], body angular
-                         rates p/q/r [rad/s], FC time [s]
+    state    : State     position/velocity NED [m, m/s] from the FC's EKF or from motion capture
+                         (client/state_source.py), attitude [rad], body angular rates p/q/r [rad/s], FC time [s]
     setpoint : Setpoint  position NED [m], yaw [rad], and the reference's velocity / acceleration NED
                          [m/s, m/s^2] (zero for step tasks; a law may use them as feedforward or not)
     cmd      : Command   attitude target roll/pitch/yaw [rad] + normalized collective thrust [0..1]
@@ -26,7 +26,8 @@ G = 9.80665
 @dataclass
 class State:
     t: float                         # FC time of the position sample [s]
-    pos: tuple[float, float, float]  # NED [m], relative to EKF origin
+    pos: tuple[float, float, float]  # NED [m], relative to EKF origin (mocap: the mocap frame's origin;
+                                     # the axes and the yaw are then the mocap frame's)
     vel: tuple[float, float, float]  # NED [m/s]
     roll: float
     pitch: float

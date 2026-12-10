@@ -34,7 +34,9 @@ DEFAULTS = SIM / "scenarios/defaults.yaml"
 FREE_FORM = {"environment.params", "controller.args", "pass"}
 SHORT = {"run.seed": "s", "run.speedup": "x", "vehicle.mass_kg": "m", "vehicle.derate": "d",
          "environment.wind.speed_ms": "w", "environment.wind.dir_deg": "wd",
-         "environment.wind.turbulence_ms": "wt", "controller.law": "law", "controller.hover_thrust": "ht"}
+         "environment.wind.turbulence_ms": "wt", "controller.law": "law", "controller.hover_thrust": "ht",
+         "state_source.type": "src", "state_source.mocap.delay_s": "md", "state_source.mocap.rate_hz": "mr",
+         "state_source.mocap.frame_yaw_deg": "fy", "state_source.mocap.align_heading": "al"}
 
 
 def _load_yaml(path: Path) -> dict:
@@ -121,7 +123,38 @@ def validate(sc: dict) -> dict:
         f"controller.hover_thrust: one of {PRIORS} or 0..1"
     assert (SIM / f"params/sensors_{sc['environment']['sensors']}.parm").exists(), \
         f"no params/sensors_{sc['environment']['sensors']}.parm"
+    _validate_state_source(sc)
     return sc
+
+
+def _validate_state_source(sc: dict) -> None:
+    ss, safety, dur = sc["state_source"], sc["safety"], sc["task"]["duration_s"]
+    assert ss["type"] in ("fc", "mocap"), f"state_source.type {ss['type']!r}: fc or mocap"
+    mc = ss["mocap"]
+    assert mc["rate_hz"] > 0 and mc["delay_s"] >= 0, "state_source.mocap: rate_hz > 0, delay_s >= 0"
+    assert min(mc["noise_pos_m"], mc["noise_yaw_deg"], mc["noise_vel_ms"]) >= 0, "state_source.mocap: noise >= 0"
+    assert 0 <= mc["drop_prob"] < 1 and mc["burst_rate_hz"] >= 0 and mc["burst_mean_s"] > 0, \
+        "state_source.mocap: 0 <= drop_prob < 1, burst_rate_hz >= 0, burst_mean_s > 0"
+    assert all(len(o) == 2 and 0 <= o[0] < dur and o[1] > 0 for o in mc["outages"]), \
+        "state_source.mocap.outages: [[t_s within duration, dur_s > 0], ...]"
+    assert mc["velocity"] in ("diff_lpf", "sdk") and mc["vel_cutoff_hz"] > 0, \
+        "state_source.mocap: velocity diff_lpf | sdk, vel_cutoff_hz > 0"
+    assert mc["yaw_err_t_s"] >= 0 and isinstance(mc["extrapolate"], bool) and isinstance(mc["align_heading"], bool), \
+        "state_source.mocap: yaw_err_t_s >= 0, extrapolate / align_heading true or false"
+    assert min(mc["align_window_s"], mc["align_sd_max_deg"], mc["offset_tol_deg"]) > 0, \
+        "state_source.mocap: align_window_s, align_sd_max_deg, offset_tol_deg > 0"
+    assert mc["offset_expect_deg"] is None or isinstance(mc["offset_expect_deg"], (int, float)), \
+        "state_source.mocap.offset_expect_deg: null or a number"
+    assert safety["heading_drift_max_deg"] > 0, "safety.heading_drift_max_deg > 0"
+    if ss["type"] == "mocap":                      # settings that would trip or refuse every run
+        assert safety["mocap_timeout_s"] > mc["delay_s"] + 2.0 / mc["rate_hz"], \
+            "safety.mocap_timeout_s must exceed state_source.mocap.delay_s + 2 frames"
+        assert safety["heading_drift_max_deg"] > 5 * mc["noise_yaw_deg"], \
+            "safety.heading_drift_max_deg must exceed 5 x state_source.mocap.noise_yaw_deg (noise alone would trip)"
+        assert mc["align_sd_max_deg"] > 1.5 * mc["noise_yaw_deg"], \
+            "state_source.mocap.align_sd_max_deg must exceed 1.5 x noise_yaw_deg (every handover refused)"
+        assert mc["align_heading"] or abs((mc["frame_yaw_deg"] + 180) % 360 - 180) < 60, \
+            "state_source.mocap: without align_heading keep |frame_yaw_deg| < 60 (at 90 the feedback turns positive)"
 
 
 def load_scenario(src: str | Path | dict) -> dict:

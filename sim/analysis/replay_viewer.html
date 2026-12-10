@@ -476,6 +476,10 @@ function makeArrow() {
   sh.translate(0, 0.5, 0); hd.translate(0, 0.5, 0);
   a.add(new THREE.Mesh(sh, G.mat.ink), new THREE.Mesh(hd, G.mat.ink)); a.visible = false; GL.scene.add(a); return a;
 }
+function viewTurn(d, x, y) {     // east/north of true NED -> the drawn frame (mocap runs: turned by view_yaw_deg)
+  const p = (d.meta.view_yaw_deg || 0) * Math.PI / 180, c = Math.cos(p), s = Math.sin(p);
+  return [c * x - s * y, s * x + c * y];
+}
 function setArrow(a, from, vec, thick) {
   const len = Math.hypot(vec[0], vec[1], vec[2]), head = Math.min(len * 0.4, thick * 7);
   a.position.set(from[0], from[1], from[2]);
@@ -610,12 +614,14 @@ function draw3d() {
     let wx = null, wy = null;
     if (W && S.t >= W.t[0]) { wx = at(W.t, W.wx, S.t); wy = at(W.t, W.wy, S.t); }
     else if (w && w.speed_ms > 0) { const a = w.dir_deg * Math.PI / 180; wx = -w.speed_ms * Math.sin(a); wy = -w.speed_ms * Math.cos(a); }
+    if (wx != null) [wx, wy] = viewTurn(d, wx, wy);
     if (wx != null && Math.hypot(wx, wy) > 0.05) {
       setArrow(G.wind, [P.x, P.y, up], [wx * 0.5, wy * 0.5, 0], thick);
       lbl("wind", [P.x + wx * 0.5, P.y + wy * 0.5, up], `${tx("wind")} ${Math.hypot(wx, wy).toFixed(1)} m/s`);
     }
     for (const e of d.events) if (e.kind === "push" && S.t >= e.t && S.t <= e.t + Math.max(e.ms / 1000, 0.6)) {
-      const n = Math.hypot(...e.vec) || 1, u = e.vec.map(v => v / n), reach = 0.3 + 0.3 * S.mscale, c = [P.x, P.y, P.z + LEG * S.mscale];
+      const v = [...viewTurn(d, e.vec[0], e.vec[1]), e.vec[2]];
+      const n = Math.hypot(...v) || 1, u = v.map(c => c / n), reach = 0.3 + 0.3 * S.mscale, c = [P.x, P.y, P.z + LEG * S.mscale];
       setArrow(G.push, [c[0] - u[0] * (reach + 1), c[1] - u[1] * (reach + 1), c[2] - u[2] * (reach + 1)], u, thick * 1.4);   // 1 m long, ends at the vehicle
       lbl("push", [c[0] - u[0] * (reach + 1), c[1] - u[1] * (reach + 1), c[2] - u[2] * (reach + 1)], tx("push"));
     }

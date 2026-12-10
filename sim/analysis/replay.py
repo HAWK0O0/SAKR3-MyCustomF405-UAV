@@ -8,7 +8,10 @@ the metrics were computed from: rows.csv.gz (outer loop, truth attached), the .B
 and modes), after.csv.gz, gusts.csv.gz, manifest.json, metrics.json.
 
 Frame: positions relative to the handover point, east / north / up [m]; time relative to the start of
-the outer loop [s] (takeoff is at negative times).
+the outer loop [s] (takeoff is at negative times). With motion capture as the state source
+(manifest state_source) "north" / "east" are the mocap frame's axes, the frame the law flew in; the
+EKF is drawn in it by the rigid move that puts the EKF's handover point on the mocap one, rotated by
+the heading offset delta0 measured there (so its error starts at zero at handover).
 
 Next to the viewer it writes the batch overview (analysis/overview.html -> <out>/overview.html): every
 task x theta point at a glance, why runs did not pass, and a link from each run to its replay.
@@ -41,7 +44,7 @@ from analysis.family import rated_thrust, thrust_to_weight  # noqa: E402
 from analysis import labels  # noqa: E402
 from analysis.binlog import read_messages  # noqa: E402
 from analysis.diagnose import DIAG_FILE  # noqa: E402
-from analysis.truth import truth_frame  # noqa: E402
+from analysis.truth import truth_frame, truth_frame_mocap  # noqa: E402
 from sitl_runner import DEFAULT_HOME  # noqa: E402
 
 VIEWER = SIM / "analysis/replay_viewer.html"
@@ -78,10 +81,24 @@ def export_run(rd: str | Path, group: str | None = None, headline: str | None = 
     metrics = {**metrics, **{k: v for k, v in diag.items() if k != "cause_motor" and not isinstance(v, str)}}
     sc, loop, hand = man["scenario"], man.get("loop") or {}, man["handover"]
     t0_ms = loop.get("t0_ms")
-    o = np.asarray(hand["origin_ned"] or (0.0, 0.0, 0.0), float)   # handover point, EKF frame (NED)
+    o = np.asarray(hand["origin_ned"] or (0.0, 0.0, 0.0), float)   # handover point, NED of the loop's frame
 
-    def enu(n, e, d):                    # EKF-frame NED -> relative to handover, east / north / up
+    def enu(n, e, d):                    # NED of the loop's frame -> relative to handover, east / north / up
         return np.asarray(e) - o[1], np.asarray(n) - o[0], -(np.asarray(d) - o[2])
+
+    ss = man.get("state_source") or {}
+    frame = ss.get("frame") if ss.get("type") == "mocap" else None
+    if frame and hand.get("origin_ekf_ned") is not None:
+        oe = np.asarray(hand["origin_ekf_ned"], float)
+        dl = math.radians(((ss.get("heading") or {}).get("delta0_deg")) or 0.0)
+        c, s_ = math.cos(dl), math.sin(dl)
+
+        def enu_ekf(n, e, d):            # EKF frame -> the mocap frame by the rigid move at handover
+            # (origin_ekf_ned: the EKF at the handover step itself, the step of origin_ned)
+            n, e = np.asarray(n) - oe[0], np.asarray(e) - oe[1]
+            return c * e - s_ * n, c * n + s_ * e, -(np.asarray(d) - oe[2])   # east, north, up
+    else:
+        enu_ekf = enu
 
     out = {"id": man["run_id"], "batch": man.get("batch"), "group": group,
            "meta": {"name": sc.get("name"), "description": (sc.get("description") or "").strip(),
@@ -89,6 +106,8 @@ def export_run(rd: str | Path, group: str | None = None, headline: str | None = 
                     "derate": sc["vehicle"]["derate"], "sensors": sc["environment"]["sensors"],
                     "wind": sc["environment"]["wind"], "gusts": sc["environment"].get("gusts"),
                     "law": sc["controller"]["law"], "law_args": sc["controller"].get("args"),
+                    # the scene is drawn in the mocap frame: the viewer turns wind and pushes (true NED) by it
+                    "view_yaw_deg": float(frame.get("yaw_deg") or 0.0) if frame else 0.0,
                     "seed": man.get("seed"), "speedup": man.get("speedup"),
                     "hover_thrust": hand.get("hover_thrust"), "alt_m": sc["task"]["alt_m"],
                     "duration_s": sc["task"]["duration_s"], "band_m": sc["metrics"]["band_m"],
@@ -107,7 +126,7 @@ def export_run(rd: str | Path, group: str | None = None, headline: str | None = 
         r = pd.read_csv(rows_f)
         x, y, z = enu(r.t_n, r.t_e, r.t_d) if "t_n" in r else (None, None, None)
         sx, sy, sz = enu(r.sp_x, r.sp_y, r.sp_z)
-        ex, ey, ez = enu(r.x, r.y, r.z)
+        ex, ey, ez = enu_ekf(r.ekf_x, r.ekf_y, r.ekf_z) if "ekf_x" in r else enu(r.x, r.y, r.z)
         out["loop"] = {"t": _r(r.t, 3), "x": _r(x) if x is not None else None, "y": _r(y) if y is not None else None,
                        "z": _r(z) if z is not None else None, "sx": _r(sx), "sy": _r(sy), "sz": _r(sz),
                        "ex": _r(ex), "ey": _r(ey), "ez": _r(ez),
@@ -122,7 +141,8 @@ def export_run(rd: str | Path, group: str | None = None, headline: str | None = 
     if bins and t0_ms is not None:
         msgs = read_messages(bins[-1], ["SIM", "SIM2", "ORGN", "MODE"])
         home = (man.get("sitl") or {}).get("home", DEFAULT_HOME)   # manifests before 2026-11-26 lack "sitl"
-        truth = truth_frame(msgs, home, vertical_ref="rest" if hand.get("ekf_origin_set") else "origin")
+        truth = (truth_frame_mocap(msgs, frame) if frame else
+                 truth_frame(msgs, home, vertical_ref="rest" if hand.get("ekf_origin_set") else "origin"))
         t = truth.TimeUS.values / 1e6 - t0_ms / 1e3
         keep = np.r_[0, np.where(np.diff(np.floor(t * TRUTH_HZ)) > 0)[0] + 1]
         tr = truth.iloc[keep]
@@ -146,7 +166,7 @@ def export_run(rd: str | Path, group: str | None = None, headline: str | None = 
     try:
         a = pd.read_csv(af)
         if len(a):
-            ax_, ay_, az_ = enu(a.x, a.y, a.z)
+            ax_, ay_, az_ = enu_ekf(a.x, a.y, a.z)
             out["after"] = {"t": _r(a.t, 3), "ex": _r(ax_), "ey": _r(ay_), "ez": _r(az_)}
     except (FileNotFoundError, pd.errors.EmptyDataError):
         pass
