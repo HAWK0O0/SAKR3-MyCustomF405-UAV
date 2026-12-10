@@ -54,6 +54,8 @@ cd ~/ardupilot && ./waf copter
 | `client/controller.py` | outer-loop interface (`State`, `Setpoint`, `Command`, `law.step(state, setpoint, dt)`) and the PD test controller |
 | `client/supervisor.py` | controller-fault check (non-finite command), command clamps (total tilt, thrust) + trip conditions; BRAKE stopping-point model for the fence |
 | `client/outer_loop.py` | event-driven loop over MAVLink, one control step per FC position sample; records everything |
+| `client/state_source.py` | motion capture as the outer loop's position / velocity source: per-step reading (extrapolated over the sample's age), velocity from positions, heading offset before handover; `RealMocapStream` lists what the real system still has to answer (`TODO(mocap-real)`) |
+| `runner/mocap_sim.py` | SITL mocap: the simulator's truth (`SIM_STATE`) in a rotated mocap frame, with rate, delay, noise and losses |
 | `client/laws.py` | registry of outer-loop laws a scenario can name (`pd`, or any `module:Class`) |
 | `client/trajectory.py` | smooth reference trajectories (circle, figure 8) with velocity / acceleration for feedforward |
 | `runner/disturbance.py` | seeded low-frequency gust process (written to `SIM_WIND_*`) and NED pushes (`SIM_SHOVE_*`) |
@@ -76,12 +78,12 @@ cd ~/ardupilot && ./waf copter
 | `runner/seed.py`, `tools/seed_preload.c` | per-run noise seed for SITL (LD_PRELOAD shim, no ArduPilot change) |
 | `runner/manifest.py` | firmware commit/tag + binary hash, parameter-file and code hashes, law source hash; flight version and analysis version |
 | `analysis/binlog.py` | `.BIN` → pandas via pymavlink DFReader |
-| `analysis/truth.py` | simulator ground truth (`SIM2`/`SIM`) in the outer loop's EKF-origin frame |
+| `analysis/truth.py` | simulator ground truth (`SIM2`/`SIM`) in the outer loop's EKF-origin frame, or in the mocap frame |
 | `analysis/metrics.py` | per-run metrics on true position (IAE, per-step rise/overshoot/settle/final error, hold RMS, tilt, thrust headroom, latency); pass rules |
 | `analysis/diagnose.py` | what was at its limit in a run, from its stored logs: motor outputs at their ceiling, the law's own thrust limit, the FC's thrust-loss warning, the thrust margin after each event, and the cause of an early stop (see "Why a run stopped") |
 | `analysis/batch_table.py` | batch summary per sweep point (planned / completed / passed / landed, mean ± sd over completed runs, early-ended runs listed) as CSV and Markdown |
 | `analysis/outer_loop.py` | latency on the FC clock (state sample → GUIA), command intervals, step metrics |
-| `tests/` | acceptance tests (`m2_common.py`: FC takeoff → outer loop → land, data saved for re-analysis); `test_unit.py`: checks without SITL (supervisor, loop on a fake link, batch table, resume rules, exit codes) |
+| `tests/` | acceptance tests (`m2_common.py`: FC takeoff → outer loop → land, data saved for re-analysis); `test_unit.py`: checks without SITL (supervisor, loop on a fake link, batch table, resume rules, exit codes); `test_unit_mocap.py`: the mocap state source without SITL |
 | `results/` | result tables and figures |
 
 ## Outer-loop interface (M2)
@@ -96,8 +98,10 @@ about 18 state samples and 14 commands per second.
 
 What a law sees (`State`), 12 values plus FC time: EKF position and velocity (NED, `LOCAL_POSITION_NED`),
 attitude roll/pitch/yaw and body rates p/q/r (`ATTITUDE`, the attitude estimate and gyro rates). The
-attitude is the latest `ATTITUDE` at the position sample. All of it is the FC's own estimate; the simulator
-truth is attached to the rows afterwards for the metrics and never reaches the law. `rows.csv.gz` keeps the
+attitude is the latest `ATTITUDE` at the position sample. All of it is the FC's own estimate (with
+`state_source.type: mocap` position and velocity come from motion capture instead, see "Motion capture as
+the state source"); the simulator truth is attached to the rows afterwards for the metrics and never
+reaches the law. `rows.csv.gz` keeps the
 rates as `p`, `q`, `r` (from 2026-12-10).
 
 Firmware semantics confirmed in the 4.7.3 source and in T4/T6:
@@ -155,7 +159,7 @@ Limits, from the outside in, and where each shows up:
 
 | Layer | Limit | Recorded as |
 |---|---|---|
-| supervisor trips (`safety`) | fence 10 m (position or predicted BRAKE stop), altitude 2–10 m, measured tilt 45°, state gap 0.3 s, FC left GUIDED, controller fault | `outcome trip`, `reason` (which guard fired) |
+| supervisor trips (`safety`) | fence 10 m (position or predicted BRAKE stop), altitude 2–10 m, measured tilt 45°, state gap 0.3 s, FC left GUIDED, controller fault; with mocap also newest mocap sample older than 0.15 s and heading drift 10° | `outcome trip`, `reason` (which guard fired) |
 | supervisor clamps (`safety`) | total tilt 25°, thrust 0.05–0.95 | `clamped_frac` |
 | the PD law itself (`controller.args`) | thrust 0.1–0.9 (`thrust_limits`), tilt 20°, upward force ≥ 0.3 g, horizontal demand scaled back to keep altitude authority, both integrators clamped | `law_lim_frac`, `law_lim_first_s` |
 | FC | `ANGLE_MAX` 30°, `GUID_TIMEOUT` 0.5 s, motors up to `MOT_SPIN_MAX`, thrust-loss check | `mot_sat_frac`, `mot_sat_first_s`, `fc_thrust_loss_s` |
@@ -168,6 +172,62 @@ Client timing (changed in M3): the loop's timers run on FC time (1 Hz heartbeat,
 durations). A gap between state samples longer than `state_timeout_s` of FC time trips the loop;
 `state_timeout_s` of wall time with no data at all means a dead link. Python's garbage collector is off
 while the loop runs: a full collection took 25–30 ms, i.e. one late command at 1×, and a trip at 10×.
+
+## Motion capture as the state source (decision B, 2026-12-10)
+
+Motion capture is available for the real flights, so the outer loop takes position and velocity from it
+and attitude and body rates from the FC (`ATTITUDE`). Mocap is not fused into the FC (the 1 MB F405 has
+no external-navigation input built in): the FC's own EKF (optical flow + rangefinder) keeps running, and
+BRAKE / LAND fall back to it. A scenario switches it on with `state_source.type: mocap`; the default `fc`
+flies on the EKF as before (same code path, same `rows.csv.gz` columns). Every value whose real number is
+not known yet is marked `TODO(mocap-real)` in `scenarios/defaults.yaml` and in the code.
+
+| Piece | Where | What it does |
+|---|---|---|
+| reading per step | `client/state_source.py` `MocapState` | takes the new samples, estimates the velocity, returns the newest sample extrapolated over its age; never raises, a failure is a fault the loop trips on (also a sample stamped more than 50 ms after the step's FC time: a wrong clock mapping would otherwise hide every later sample and freeze the state) |
+| velocity | `client/state_source.py` `VelocityEstimator` | difference of positions over the real capture-time step, first-order low-pass at `vel_cutoff_hz` 10 Hz; restarts after a gap longer than the mocap timeout. The same code in SITL and on the vehicle (`velocity: diff_lpf`; `sdk` takes the system's own) |
+| heading offset | `client/state_source.py` `measure_heading_offset`, `runner/run.py` `mocap_handover` | delta0 = FC yaw − mocap yaw over `align_window_s` (1 s) of hover after the FC's own settle: circular mean of the pairs taken while not turning |
+| loop | `client/outer_loop.py` (`state=`) | `LOCAL_POSITION_NED` still triggers and times every step (pacing, gap trip, latency and truth attachment are unchanged) and is logged as `ekf_*`; `x`…`vz` are what the law used (NaN in a step without a mocap state). The law works in mocap axes, its yaw = FC yaw − delta0; the yaw command goes out + delta0, so the FC holds its own heading |
+| trips | `client/supervisor.py` `mocap_check` | newest sample older than `safety.mocap_timeout_s` 0.15 s (`mocap lost: …`); the offset moved more than `heading_drift_max_deg` 10° from delta0 (`heading drift …`: compass disturbed or an EKF yaw reset would turn the law's tilt directions against the mocap axes); a stream fault. Each hands over to BRAKE in the same step; `GUID_TIMEOUT` 0.5 s stays the FC's own backstop |
+| handover check | `runner/run.py` `mocap_handover` | no handover (`outcome error`, reason `handover refused: …`, cause "动捕交接被拒", not retried by a batch) on a stream fault, with fewer than half the expected pairs, a newest sample older than the mocap timeout, a scatter above `align_sd_max_deg` 2°, or delta0 more than `offset_tol_deg` 10° from the expected value (SITL: the frame's rotation; vehicle: the surveyed bearing of the mocap +X axis, TODO). The absolute offset alone says nothing: it contains that bearing |
+| SITL mocap | `runner/mocap_sim.py` | the simulator's truth from `SIM_STATE` (requested at 50 Hz in the same rate bucket as `ATTITUDE` and `LOCAL_POSITION_NED`, stamped with the `ATTITUDE` before it and used only once the `LOCAL_POSITION_NED` of the same loop confirms the pairing; a MAVLink 1 frame is a fault), rebuilt to mm from the coarse lat/lon/alt with the exact velocity, in a mocap frame rotated by `frame_yaw_deg`, sampled at `rate_hz` with `delay_s`, noise, and losses (single frames, seeded occlusion bursts, scheduled outages) in outer-loop time; `yaw_err_deg` disturbs the mocap yaw for the drift trip's test. Every sample, measured and noise-free, goes to `mocap.csv.gz` |
+| analysis | `analysis/truth.py` `truth_frame_mocap`, `analysis/metrics.py` `mocap_metrics`, `analysis/replay.py` | tracking metrics against truth in the mocap frame (`t_*`); the EKF's error against truth in its own frame (`te_*`, with `ekf_*`); metric group "外环状态来源（动捕）": `state_err_h_rms_m`, `state_err_v_rms_m`, `state_vel_err_rms_ms`, `mocap_age_p50_ms` / `_max_ms`, `mocap_drop_frac`, `heading_offset_deg`, `heading_align_sd_deg`, `heading_drift_max_deg`, and the emulator's self-checks `mocap_truth_err_h_rms_m` / `_max_m` (noise-free samples against `SIM2`) and `mocap_stamp_mismatch` (should be 0). The replay draws mocap runs in the mocap frame (the EKF moved there rigidly at the handover step; wind and pushes turned with it); group titles name the non-default mocap settings |
+
+Comparing `fc` with `mocap` runs: the steps, the trajectory and the fence are laid out on the mocap axes,
+so with `frame_yaw_deg` ≠ 0 the task is turned against true north and against the wind; keep the default 0
+for such comparisons. Mocap runs also hover `align_window_s` longer before handover. Scenario validation
+refuses settings that would trip or refuse every run (timeout under delay + 2 frames, drift limit under 5×
+the yaw noise, scatter limit under 1.5× it, an unaligned frame turned 60° or more).
+
+Defaults (`rate_hz` 100, `delay_s` 0.010, `noise_pos_m` 0.0005, `noise_yaw_deg` 0.2, no losses) follow
+published setups (OptiTrack / Vicon camera specifications, ArduPilot's `VISO_DELAY_MS` 10, Crazyswarm's
+80–120 Hz window); they stay estimates until the real system is known.
+
+What the SITL mocap cannot do: `SIM_STATE` carries position only to 1e-7° (1.1 cm north, 0.9 cm east)
+and 1 cm in altitude, and it carries SITL's smoothed state (SIM2 logs the raw one; they line up at 0 ms).
+With the velocity the rebuilt position is within 2–3 mm RMS of SIM2 while the vehicle moves, but in a
+still hover it settles on a constant offset of up to one step (5–6 mm RMS measured), since nothing finer
+is sent. `mocap_truth_err_*` measures it in every run.
+
+Still open for the real system (`client/state_source.py` `RealMocapStream`, `TODO(mocap-real)` 1–14): which
+system and SDK; frame rate and latency, and how capture times are mapped onto the FC's `time_boot_ms`;
+axis convention and the bearing of +X; the rigid body's pivot point; how a lost body is signalled;
+whether it gives a velocity; marker placement; the usable volume (fence and altitude limits; below 2.5 m
+the EKF's in-flight yaw reset never fires); whether the IR strobes disturb the flow sensor; where the
+client runs (a ground PC on a USB tether or an onboard computer; neither fits the ELRS link); the real
+handover runner; the thresholds; and whether an EKF yaw reset should trip (now) or re-align.
+
+Check flights (2026-12-10, `~/uavsim_runs/mocap_check/`, flight version `2f60d20b4b8e`; `runner/mocap_sim.py`
+and `runner/disturbance.py` now count in the flight version): figure 8 (`tasks/figure8.yaml`, up to 1.5 m/s),
+optical-flow profile, PD law, seed 1, loop at 1×, mocap frame rotated 30°.
+
+| Run | Result |
+|---|---|
+| mocap, heading aligned | pass, landed. delta0 31.00° (sd 0.20°, 51 pairs; 30° frame + ~1° compass offset); trajectory RMS 0.163 m, max 0.275 m, final error 2.7 cm; the law's state against truth 3.8 mm horizontal, 1.1 mm vertical, velocity 0.051 m/s RMS; sample age 14 ms; `SIM_STATE` paired with every one of 5080 `LOCAL_POSITION_NED` in the same loop (0 mismatches, gap 0 ms); emulator check 3.6 mm RMS, 6.0 mm max; latency p50 5.4 ms as before; the replay's EKF track starts 9 mm off truth |
+| the same flight on the FC's EKF (`fc`) | task bounds not met: trajectory RMS 0.456 m, final error 0.39 m. The flow EKF is 0.38 m RMS off truth over the figure 8 (the same 0.38 m in the mocap runs' `est_err_h_rms_m`) |
+| mocap, heading not aligned | task bounds not met: trajectory RMS 0.399 m, max 0.674 m. The law's axes 31° off the mocap axes |
+| mocap outage 0.5 s at 10 s | trip at 10.16 s, `mocap lost: newest sample 0.164 s old (limit 0.15 s)`; that step sent nothing; BRAKE, then LAND, landed |
+| mocap yaw error 15° from 8 s | trip at 8.02 s, `heading drift 14.4 deg > 10`; BRAKE, then LAND, landed |
 
 ## Scenarios and batches (M3)
 
@@ -697,7 +757,8 @@ Two implementation facts found while building this:
 | T5 noise floor + speedup consistency (`tests/t5_repeatability.py`, `results/m3_t5/`) | passed 2026-11-25; re-run 2026-12-05, 365 runs: T4 steps in 2 m/s wind + 1 m/s turbulence + baro noise, 60 seeds per variant, unpaired comparison against the 1× runs. All 365 runs flew; noise floor for 15 metrics (e.g. IAE 15.5 ± 0.65 m·s, hold RMS horizontal 0.127 ± 0.005 m, vertical 0.055 ± 0.027 m, altitude-step overshoot 18.7 ± 5.9 %). Fast-forwarded boot/takeoff/landing changes no metric (bias bound ≤ 0.85 σ). Loop speedup: 2× consistent on every metric (≤ 0.72 σ, latency p95 13 ms); 5× consistent on metrics (≤ 0.93 σ) but latency p95 28 ms > one control period, so not used; 10× and 20× biased on 5 metrics (horizontal IAE and hold, both rise times, max tilt; up to 1.3 σ and 2.1 σ), no trips. Criterion: the bias bound \|Δmean\| + 2·SE must stay ≤ max(σ at 1×, resolution). Earlier designs (`m3_t5_pilot`, 5 seeds paired; `m3_t5_n20`, 20 seeds) had too few runs for that bound; their data were deleted |
 | T6 command dropout + safety reactions | passed 2026-11-25; re-run 2026-12-05; re-run 2026-12-10 with `GUID_TIMEOUT` 0.5 s (flight version `8ab7d05fd88a`). Dropout 0.3 s in hover (shorter than the timeout): the FC holds the last command, no reaction. Dropout 1 s, 0.4 s after a 2 m step: the FC holds the 9.0° target for 0.54 s, then levels and holds altitude; at resume the vehicle still moves at 1.2 m/s (velocity is not braked), step overshoot 2.0 %. With the old 3 s timeout the whole second was flown at 9.0° (overshoot 15 %). Dropout 5 s in hover: the FC holds 0.54 s, then levels and holds altitude (max dev 0.8 cm). The loop resumes every time. Fence trip: BRAKE within 20 ms, stopped 4 cm past the 6 m fence. Whether and when the FC must react is taken from the run's own `GUID_TIMEOUT`. The takeover case is T6-E |
 | T6-E takeover through the formal entry (`tests/t6e_takeover.py`, `scenarios/t6e_takeover.yaml`) | passed 2026-11-26; re-run 2026-12-05 and 2026-12-10 (flight version `8ab7d05fd88a`, same result). A pilot on the second link sets BRAKE at 8 s and LAND at 14 s. The loop detects it in the same state period and stops; after that the client's link carries 0 mode commands, 0 attitude targets, 0 other commands (counter cross-checked: 401 attitude targets counted = 401 recorded by the loop, and it saw the GUIDED command of the takeoff). FC log: modes after handover are exactly BRAKE (8.006 s) and LAND (14.005 s; 8.003 s and 14.003 s on 2026-12-05), no attitude target accepted after the change. Negative control (2026-11-26) with the old behaviour (client sends LAND after every loop): LAND appears in the FC log at 8.010 s and the test fails |
-| Unit checks without SITL (`tests/test_unit*.py`) | 76 pass in 8 files: supervisor (non-finite state, stale attitude), loop on a fake link, batch table, resume rules, exit codes (18); tasks (12); display names (8); comparison (14); sweep design (6); parameter files, status and read-back before arming (5); hover prior and FC thrust measurement (5); run diagnosis (8) |
+| Unit checks without SITL (`tests/test_unit*.py`) | 89 pass in 9 files: supervisor (non-finite state, stale attitude), loop on a fake link, batch table, resume rules, exit codes (18); tasks (12); display names (8); comparison (14); sweep design (6); parameter files, status and read-back before arming (5); hover prior and FC thrust measurement (5); run diagnosis (8); motion capture (13: velocity filter, extrapolation, a sample stamped in the future, the SITL emulator on `SIM_STATE` quantized as SITL does it, pairing with the same loop, a MAVLink 1 frame as pymavlink decodes it, losses independent of the noise, the loop in mocap axes, the mocap trips, the handover decision with its refusals, scenario keys and their bounds, truth frame, metrics, display names and causes) |
+| Mocap state source in SITL (`~/uavsim_runs/mocap_check`, 2026-12-10) | flies the figure 8 on optical flow at 0.163 m RMS against 0.456 m on the FC's EKF; outage and heading-drift trips hand over to BRAKE and land; see "Motion capture as the state source" |
 | Task library + core suite (`tests/test_unit_tasks.py`, `tasks_smoke`, `suite_core`) | 2026-11-26; flights re-run 2026-12-05. Unit checks without SITL, 12 pass: trajectory derivatives equal finite differences, start and end at rest; the PD law's output for steps is bit-identical to before feedforward; gust std and correlation time come out as set, and the same seed gives the same profile; pushes rotate into the body frame. Every task flies once (`tasks_smoke`, 7/7 landed, 4 pass). The core suite with and without feedforward, 2 × 126 runs, all landed; results above |
 | T1-B T1 under sensor profile B (`tests/t1b_flow_hover.py`, `results/m4_t1b.json`): SAKR3 1.40 kg, origin set by the client, GUIDED takeoff 5 m, hover 10 s, land | passed 2026-11-26; re-run 2026-12-05. All parameters applied; profile B active (no GPS, EKF "fusing optical flow", rangefinder Good in flight). Hover 4.94 m (EKF) / 4.94 m (true); EKF height error 1.9 cm RMS. Reported: true horizontal drift 0.15 m during the 10 s hover while the EKF saw 0.08 m |
 | T4-B T4 under profile B vs A (`tests/t4b_profiles.py`, `results/m4_profiles/`), 60 seeds each: B with fast setup, B all at 1×, A | passed 2026-11-26; re-run 2026-12-05, 180 runs in 12 min, all flew and landed. Interface unchanged under B: 50 Hz at the FC, latency p50/p95 5.4/8.2 ms (A 5.5/8.2). EKF height error 0.80 cm RMS (A 5.0 cm). Fast setup consistent under B (≤ 0.86 σ). Result: hold RMS horizontal 0.38 ± 0.12 m (A 0.075 ± 0.001), vertical 0.009 ± 0.001 m (A 0.051 ± 0.030); EKF horizontal drift in the run 0.35 ± 0.18 m (A 0.016); T4 step-shape bounds hold in 25 % of B runs (35 % all at 1×) vs 78 % of A runs
