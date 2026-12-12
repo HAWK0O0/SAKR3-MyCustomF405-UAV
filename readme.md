@@ -34,24 +34,28 @@ Custom two-board **STM32F405RGT6** quadrotor platform (`47 × 47 mm` avionics st
 ```
 
 ---
-
 ## 2. Repository Structure
 
 ```text
 SAKR3-MyCustomF405-UAV/
 ├── readme.md                      # Platform overview & full engineering documentation
+├── RELEASE_NOTES_SAKR2.2.md       # SAKR2.1 failure diagnosis & SAKR2.2 4-layer PDB changelog
 ├── sim/                           # ArduCopter SITL simulation & Python outer-loop controller
 ├── hwdef/
 │   └── MyCustomF405/
 │       ├── hwdef.dat              # ArduPilot ChibiOS board definition (DMA2-isolated, LED1)
 │       ├── hwdef-bl.dat           # Bootloader definition
 │       └── defaults.parm          # Default board parameters
-├── params/
-│   └── sakr-7.param               # Verified flight controller parameter export (1,139 params)
-└── patches/
-    └── se_telem_toggle.patch      # Target-isolated C++ patch for ELRS SE telemetry mute
-```
-
+├── hardware/
+│   ├── SAKR3/                     # Custom FC schematic & PCB (sakr3-fc-schematic.png, sakr3-fc-pcb.png)
+│   ├── SAKR Power regulator/      # Custom PDB schematic & PCB (SAKR Power regulator.png, SAKR Power regulator-pcb.png)
+│   ├── stm32-f405-WeAct/          # WeAct STM32F405RGT6 core board schematics & pinouts
+│   ├── GY91/                      # MPU-9250 + AK8963 + BMP280 datasheets & pinout diagram
+│   ├── ESC 40A V2/                # Hobbywing Skywalker 40A V2 specs & manual
+│   ├── battery/                   # YUANH 3S 4200mAh 35C LiPo specs
+│   └── dji-F450/                  # DJI F450 airframe user manual
+└── params/
+    └── sakr-7.param               # Verified flight controller parameter export (1,139 params)
 ---
 
 ## 3. Two-Board Stacked Avionics (47 × 47 mm)
@@ -218,3 +222,29 @@ The external Python controller (`sim/`) connects via `pymavlink`, `MAVSDK`, or `
 - **State Feedback:** `LOCAL_POSITION_NED`, `ATTITUDE`, `ATTITUDE_QUATERNION`, `GLOBAL_POSITION_INT`, `DISTANCE_SENSOR`, `OPTICAL_FLOW`
 - **Control Commands:** `SET_POSITION_TARGET_LOCAL_NED` or `SET_ATTITUDE_TARGET`
 - **Indoor SITL Parity:** Switching `SB` to `2000` selects `EKF Source Set 3` (`EK3_SRC3_POSZ = 2` RangeFinder + `EK3_SRC3_VELXY = 5` Optical Flow), matching the indoor simulation configuration over a flat floor.
+---
+## 10. Hardware Documentation & `SAKR2.2` 4-Layer PDB Upgrade
+
+### 10.1 `SAKR2.1` Failure Diagnosis & `SAKR2.2` Redesign
+- **Root Cause (`SAKR2.1`):** During an indoor lift test (`25–30 A` draw), the thin `~1 mm` (`1 oz`) copper trace between `XT60+` (`battery-1`) and the `IRF1404` / `LM5050` ideal-diode stage overheated and opened, while `R001` shunt, `INA226`, and the `3V/5V/9V` regulators remained intact.
+- **`SAKR2.2` 4-Layer Architecture (`1 oz` outer / `0.5 oz` inner):**
+  - Full copper pours (`Top` + `Inner2` for high-current power, `Inner1` + `Bottom` for `GND`) stitched with `65+` vias (`1.0/0.5 mm`).
+  - Exposed `Top Solder Mask` (`Fill Region`) openings over main power buses for solder/copper-wire reinforcement.
+  - Upgraded ideal-diode stage: `2× LM74700QDBVRQ1` (`SOT-23-6`) + `2× IPT015N10N5` (`100 V`, `1.5 mΩ`, `~2.4 W @ 40 A` vs `~6.4 W` previously, reverse polarity protection down to `-65 V`).
+  - Transient & rail protection: unidirectional `5.0SMDJ26A` (`5000 W`) TVS diode (`6S` safe) + `2920L500/33GR` (`33 V / 5 A` PTC resettable fuse) isolating the `3V/5V/9V` regulator branch.
+  - Pre-fab verification in EasyEDA Pro & JLCPCB: fixed `LM74700QDBVRQ1` pinout (`VCAP` via `100 nF 50 V` to `25V-IN`, `EN` & `ANODE` to `25V-IN`, `CATHODE` to `OUT`), closed `U4 Pin 3`–`U1` (`INA226`) airwire, and exported `InnerLayer1.G1` / `InnerLayer2.G2` in Gerbers.
+
+### 10.2 Custom PCB Schematics & Layouts (`V1.0`)
+
+- **SAKR3 Flight Controller (`V1.0`) — Schematic & PCB:**
+  ![SAKR3 FC Schematic](hardware/SAKR3/sakr3-fc-schematic.png)
+  ![SAKR3 FC PCB](hardware/SAKR3/sakr3-fc-pcb.png)
+
+- **SAKR Power Regulator (`V1.0`) — Schematic & PCB:**
+  ![SAKR Power Regulator Schematic](hardware/SAKR%20Power%20regulator/SAKR%20Power%20regulator.png)
+  ![SAKR Power Regulator PCB](hardware/SAKR%20Power%20regulator/SAKR%20Power%20regulator-pcb.png)
+
+### 10.3 Component Datasheets & Reference Hardware (`hardware/`)
+- **IMU & Barometer (`GY-91`):** [GY-91 Pinout](hardware/GY91/GY91.png) | [MPU-9250 Datasheet](hardware/GY91/MPU-9250-Datasheet.pdf) | [AK8963 Datasheet](hardware/GY91/ak8963c-datasheet.pdf) | [BMP280 Datasheet](hardware/GY91/BST-BMP280-DS001-18.pdf)
+- **MCU Core Board:** [WeAct STM32F405RGT6 CoreBoard V11](hardware/stm32-f405-WeAct/)
+- **Propulsion & Power:** [Hobbywing Skywalker 40A V2](hardware/ESC%2040A%20V2/ESC%2040A%20V2%20.png) | [YUANH 3S 4200mAh 35C Battery](hardware/battery/battery%20.png) | [DJI F450 Manual](hardware/dji-F450/F450_User_Manual_v2.2_en%20(1).pdf)
