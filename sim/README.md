@@ -216,8 +216,10 @@ is sent. `mocap_truth_err_*` measures it in every run.
 Still open for the real system (`client/state_source.py` `RealMocapStream`, `TODO(mocap-real)` 1–14): which
 system and SDK; frame rate and latency, and how capture times are mapped onto the FC's `time_boot_ms`;
 axis convention and the bearing of +X; the rigid body's pivot point; how a lost body is signalled;
-whether it gives a velocity; marker placement; the usable volume (fence and altitude limits; below 2.5 m
-the EKF's in-flight yaw reset never fires); whether the IR strobes disturb the flow sensor; where the
+whether it gives a velocity; marker placement; the usable volume (proposed: a netted indoor venue of
+about 6 × 4 m with flights kept below about 2 m, so the handover height, the altitude limits, a rectangular
+fence and probably the figure-8's speed change: at 1.5 m/s a BRAKE stop near the centre would reach the
+net; below 2.5 m the EKF's in-flight yaw reset never fires); whether the IR strobes disturb the flow sensor; where the
 client runs (proposed 2026-12-12: a ground PC with a Wi-Fi–UART bridge on `SERIAL2`; not ELRS); the real
 handover runner; the thresholds; and whether an EKF yaw reset should trip (now) or re-align.
 Which of these decide the design of the law, why, and where each is set in SITL: `algorithm_design_inputs.md`.
