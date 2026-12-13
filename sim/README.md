@@ -93,9 +93,12 @@ The FC streams `LOCAL_POSITION_NED` and `ATTITUDE` at 50 Hz. Each new position s
 `supervisor.check → law.step → supervisor.command_fault / clamp → SET_ATTITUDE_TARGET` (attitude
 quaternion + normalized collective thrust, body rates ignored). The loop is paced by the FC's time, not by a
 client timer, so it runs unchanged at any SITL speedup and on the real vehicle, where only the connection
-string changes. `SERIAL4` (UART4) carries the MTF-01P flow sensor, so a companion computer would use the
-FC's USB port (`SERIAL0`). The ELRS link (`SERIAL5`) cannot carry 50 Hz each way: at 333 Hz Full it fits
-about 18 state samples and 14 commands per second.
+string changes. `SERIAL4` (UART4) carries the MTF-01P flow sensor; free for the outer loop are the FC's USB
+port (`SERIAL0`) and `SERIAL2` (USART2, PA2/PA3, confirmed free by the collaborator 2026-12-12). The ELRS
+link (`SERIAL5`) cannot carry 50 Hz each way: at 333 Hz Full it fits about 18 state samples and 14
+commands per second. The collaborator's proposal (2026-12-12): no onboard computer at first; the client
+runs on a ground PC next to the mocap, linked through a Wi-Fi–UART (UDP) bridge (ESP32 / ESP8266, or a
+ready-made Wi-Fi telemetry module) on `SERIAL2`. Its latency, jitter and loss are still to be measured.
 
 What a law sees (`State`), 12 values plus FC time: EKF position and velocity (NED, `LOCAL_POSITION_NED`),
 attitude roll/pitch/yaw and body rates p/q/r (`ATTITUDE`, the attitude estimate and gyro rates). The
@@ -215,7 +218,7 @@ system and SDK; frame rate and latency, and how capture times are mapped onto th
 axis convention and the bearing of +X; the rigid body's pivot point; how a lost body is signalled;
 whether it gives a velocity; marker placement; the usable volume (fence and altitude limits; below 2.5 m
 the EKF's in-flight yaw reset never fires); whether the IR strobes disturb the flow sensor; where the
-client runs (a ground PC on a USB tether or an onboard computer; neither fits the ELRS link); the real
+client runs (proposed 2026-12-12: a ground PC with a Wi-Fi–UART bridge on `SERIAL2`; not ELRS); the real
 handover runner; the thresholds; and whether an EKF yaw reset should trip (now) or re-align.
 Which of these decide the design of the law, why, and where each is set in SITL: `algorithm_design_inputs.md`.
 
@@ -856,8 +859,11 @@ compensation on. To be fitted from the flight logs (CTUN.ThO, BAT.Volt / VoltR) 
 thrust-to-weight range is fixed.
 
 For the real vehicle (M5), still open:
-- companion link: USB (`SERIAL0`) on a companion computer, or the ELRS link (`SERIAL5`, about 18 state
-  samples and 14 commands per second at 333 Hz Full); its sysid/compid (SITL uses sysid 255 = GCS);
+- companion link: proposed (2026-12-12) a Wi-Fi–UART bridge on `SERIAL2` to a ground PC; its baud rate
+  (921600 suggested, at least 115200), and its sysid/compid (SITL uses sysid 255 = GCS). Making `SERIAL2`
+  a MAVLink port renumbers the `MAVn` instances, so the stream rates and options of `MAV1`–`MAV4` must be
+  set again. The ELRS link (`SERIAL5`, about 18 state samples and 14 commands per second at 333 Hz Full)
+  stays the RC and takeover link;
 - latency and command gaps (`cmd_gap_max_ms`) over that link instead of local TCP;
 - BRAKE / PSC: settled. The real FC has `PSC_JERK_NE 5` (4.7.3's `PSC_NE_JERK`), the value the BRAKE
   stopping-point model uses;
