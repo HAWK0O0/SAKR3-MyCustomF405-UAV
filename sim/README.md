@@ -224,6 +224,16 @@ client runs (proposed 2026-12-12: a ground PC with a Wi-Fi–UART bridge on `SER
 handover runner; the thresholds; and whether an EKF yaw reset should trip (now) or re-align.
 Which of these decide the design of the law, why, and where each is set in SITL: `algorithm_design_inputs.md`.
 
+The system to be rented is a NOKOV one running XINGYING 3.2 (its manual arrived 2026-12-15). The manual
+answers most of the integration items: data over the NOKOV SDK (multicast; every frame carries its frame
+number and the capture-to-send latency) or VRPN; Z-up calibration with the L-frame's long side as +X; rigid
+bodies of 3–19 markers with a movable pivot; a body counts as lost below 85% of its markers. Frame rate,
+noise and the usable volume are still open. Planned receiver: a small C++ forwarder on the SDK's Linux
+library (as in NOKOV's ROS driver `NOKOV-MOCAP/mocap_nokov`) feeding a `NokovMocapStream` in place of
+`RealMocapStream`. Over the Wi-Fi link the FC's messages arrive late while the mocap does not, so a mocap
+sample can be newer than the step's FC time; the step's time base must change before the
+`FUTURE_TOL_S` check (0.05 s) is used on the vehicle. Details: `algorithm_design_inputs.md`, sections 二, 三 and 五.
+
 Check flights (2026-12-10, `~/uavsim_runs/mocap_check/`, flight version `2f60d20b4b8e`; `runner/mocap_sim.py`
 and `runner/disturbance.py` now count in the flight version): figure 8 (`tasks/figure8.yaml`, up to 1.5 m/s),
 optical-flow profile, PD law, seed 1, loop at 1×, mocap frame rotated 30°.
