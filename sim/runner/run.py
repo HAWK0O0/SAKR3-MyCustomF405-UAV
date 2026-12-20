@@ -175,9 +175,12 @@ def _num(v):
     return None if v is None or (isinstance(v, float) and not math.isfinite(v)) else v
 
 
-def _flight_outcome(error: str | None, loop: dict | None) -> tuple[str, str]:
+def _flight_outcome(error: str | None, loop: dict | None, host: dict | None = None) -> tuple[str, str]:
+    """host: ground_run.GroundFlight.host(). A run on a computer that was too slow is void, whatever it shows."""
     if error:
         return "error", error.strip().splitlines()[-1]
+    if host and host["problem"]:
+        return "error", host["problem"]
     if loop is None or loop["trip"]:
         return "trip", (loop or {}).get("trip") or "no loop result"
     return "ok", ""
@@ -304,9 +307,17 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
         else:
             if setup_speedup != speedup:
                 mav.set_param_nowait(m, "SIM_SPEEDUP", setup_speedup)
-            m.set_mode(m.mode_mapping()["LAND"])
-            after += monitor(m, 60.0, res.t0_ms, stop=lambda r: not r["armed"], time_scale=setup_speedup,
-                             hook=watch)
+            if gf:
+                landing, fc_mode = gf.land(watch, setup_speedup)
+                after += landing
+                if fc_mode:                            # somebody took over during the landing
+                    takeover_wall = time.monotonic()
+                    after += gf.watch_until_disarmed(watch)
+                    takeover = {"mode": fc_mode, "detected_t": None, "tx_after": tx.counts(since=takeover_wall)}
+            else:
+                m.set_mode(m.mode_mapping()["LAND"])
+                after += monitor(m, 60.0, res.t0_ms, stop=lambda r: not r["armed"], time_scale=setup_speedup,
+                                 hook=watch)
     except HandoverRefused as e:                       # SITL stops with the vehicle hovering in GUIDED;
         error = str(e)                                 # the real runner must land it (TODO(mocap-real) 12)
         log(f"ERROR {error}")
@@ -369,7 +380,7 @@ def _analyze(rd: Path, manifest: dict, rows: pd.DataFrame, after: pd.DataFrame, 
     """Truth, metrics and the three verdicts from the raw data of a flight; writes manifest and metrics."""
     sc, loop, handover = manifest["scenario"], manifest["loop"], manifest["handover"]
     task, error = sc["task"], manifest["flight_error"]
-    outcome, reason = _flight_outcome(error, loop)
+    outcome, reason = _flight_outcome(error, loop, (manifest.get("ground_loop") or {}).get("host"))
 
     metrics, params, param_problems = {}, {}, None
     try:

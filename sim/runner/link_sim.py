@@ -40,7 +40,7 @@ from pathlib import Path
 import numpy as np
 
 LINK_SEED_TAG = 0x11F1
-PARAM_SET = 23                      # message id
+ATTITUDE, PARAM_SET = 30, 23        # message ids
 PORT_OFFSET = 7                     # 5767 + 10 * instance: free next to SITL's 5760 / 5762 / 5763
 DIRS = ("up", "down")
 
@@ -191,6 +191,8 @@ def _serve(cfg: dict, seed: int, duration_s: float, listen: int, target: int, ct
         s.close()
     stats = {d: {"frames": ch[d].n, "dropped": ch[d].dropped,
                  "lost_intervals": [list(x) for x in ch[d].lost]} for d in DIRS}
+    t = np.array([r[1] for r in log if r[0] == "up" and r[1] != "" and r[2] == ATTITUDE])
+    stats["up"]["source_gap_max_ms"] = float(np.diff(t).max() * 1e3) if len(t) > 1 else None     # before any loss
     if log_path:
         for d in DIRS:
             dl = np.array([r[3] for r in log if r[0] == d and r[3] is not None])

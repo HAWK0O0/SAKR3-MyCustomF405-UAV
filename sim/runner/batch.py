@@ -98,7 +98,7 @@ def _with_diag(batch: str, run_id: str, summary: dict) -> dict:
     return {**summary, **load_or_diagnose(RUNS_ROOT / batch / run_id, mf.analysis_info()["sha256"])}
 
 
-def _work(batch: str, spec: RunSpec, action: str = "fly", retries: int = 1) -> dict:
+def _work(batch: str, spec: RunSpec, action: str = "fly", retries: int = 2) -> dict:
     log = lambda s: print(f"[{spec.run_id}] {s}", flush=True)  # noqa: E731
     if action == "reanalyze":
         s = _with_diag(batch, spec.run_id, reanalyze(RUNS_ROOT / batch / spec.run_id, log))

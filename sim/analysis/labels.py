@@ -377,6 +377,10 @@ _NO_RUN = {"planned, but there is no run folder": L("计划了，但没有这次
 def reason_text(reason: str | None) -> dict:
     """Why a run did not go to its end: a trip, a takeover, a refused handover, or the error as it is."""
     r = (reason or "").strip()
+    if (m := re.match(r"computer too slow: (?P<w>.*) \(limit (?P<l>[\d.]+) ms\)", r)):     # runner/ground_run.GroundFlight.host
+        w = re.sub(r"a step started (\d+) ms late", r"控制步最多迟到 \1 ms", m["w"])
+        w = re.sub(r"the simulator paused for (\d+) ms", r"仿真器停顿 \1 ms", w).replace(", ", "，")
+        return L(f"电脑来不及，这次飞行无效：{w}（上限 {m['l']} ms）", f"the computer was too slow, the run is void: {m['w']} (limit {m['l']} ms)")
     if "there is no weighing" in r:                      # client/laws.make_law
         return L("控制律需要起飞前称得的质量，但没有称重记录", "the law needs the mass weighed before take-off and there is no weighing")
     return _NO_RUN.get(r) or (refusal_text(r) if r.startswith("handover refused") else trip_text(r))

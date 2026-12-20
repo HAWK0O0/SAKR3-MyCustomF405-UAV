@@ -187,3 +187,6 @@ run:
   speedup: 1.0               # SITL speedup while the outer loop runs
   setup_speedup: null        # speedup for boot, takeoff and landing (FC's own controllers); null = speedup
   keep_bin: true             # keep the .BIN log in the run directory
+  host_late_max_ms: 40.0     # ground loop: a run is void (and a batch flies it again) if a step started this much
+                             # late or the simulator paused this much longer than a step: the computer was
+                             # overloaded, which says nothing about the law. null: not checked

@@ -65,6 +65,8 @@ CASES = {
                          "trip", "FC left GUIDED \\(BRAKE\\)"),
     "push_1ms": ("t1_hover", {"task.events": [{"t_s": 6.0, "push": {"n": 0, "e": 5.0, "d": 0, "ms": 200}}]},
                  "trip", "fence|tracking error"),
+    "land_lost": ("t1_hover", {MC + "yaw_err_deg": 15.0, MC + "yaw_err_t_s": 6.0, "link.outages": [[9.9, 1.0, "down"]]},
+                  "trip", "heading drift"),            # the first LAND commands, 4 s after the trip, do not arrive
     "push_2ms": ("t1_hover", {"task.events": [{"t_s": 6.0, "push": {"n": 0, "e": 5.0, "d": 0, "ms": 400}}]},
                  "trip", "fence|tracking error"),
     "poor_link": ("t3_circle", {"link.up": {"delay_s": 0.02, "jitter_s": 0.006, "drop_prob": 0.03},

@@ -17,6 +17,8 @@ import json
 import math
 from pathlib import Path
 
+import numpy as np
+
 from client import mav
 from client.clock import ground_ms
 from client.controller import Command  # noqa: F401  (re-exported for tests)
@@ -126,6 +128,17 @@ class GroundFlight:
         rows, mode = self.loop.hold_fallback(4.0, self.t0_ground, watch)
         return rows, mode
 
+    def land(self, watch, speedup: float) -> tuple[list[dict], str | None]:
+        """LAND, repeated until confirmed, at SITL speed `speedup`; also the mode of a pilot who takes over then."""
+        n = len(self.messages)
+        rows, mode = self.loop.land(60.0 / speedup + 10.0, self.t0_ground, watch)
+        fc = [(rx, d["time_boot_ms"]) for rx, k, d in self.messages[n:] if k == "LOCAL_POSITION_NED"]
+        if speedup != 1.0 and fc:                                  # the rows carry ground time; the FC's ran faster
+            rx, ms = (np.array(c, float) for c in zip(*fc))
+            for r in rows:
+                r["t"] = float(np.interp(self.t0_ground + r["t"] * 1e3, rx, ms) - self.res.t0_ms) / 1e3
+        return rows, mode
+
     def watch_until_disarmed(self, watch) -> list[dict]:
         return self.loop.watch(60.0, self.t0_ground, watch)
 
@@ -146,8 +159,20 @@ class GroundFlight:
                 f.write(json.dumps([round(rx, 3), k, d], separators=(",", ":")) + "\n")
         return "telemetry.jsonl.gz"
 
+    def host(self) -> dict | None:
+        """Was this computer fast enough (run.host_late_max_ms)? Steps that started late, or a simulator that
+        paused, are faults of the computer and not of what is being tested."""
+        lim = self.sc["run"]["host_late_max_ms"]
+        if self.loop is None or lim is None:
+            return None
+        gap = ((self.link_stats or {}).get("up") or {}).get("source_gap_max_ms")
+        out = {"late_max_ms": self.loop.late_max_ms, "skipped_steps": self.loop.skipped, "fc_gap_max_ms": gap, "limit_ms": lim}
+        why = [f"a step started {out['late_max_ms']:.0f} ms late"] * (out["late_max_ms"] > lim)
+        why += [f"the simulator paused for {gap:.0f} ms"] * (gap is not None and gap > lim + self.loop.period)
+        return {**out, "problem": f"computer too slow: {', '.join(why)} (limit {lim:g} ms)" if why else None}
+
     def records(self) -> dict:
-        return {"clock": "ground", "rate_hz": self.sc["loop"]["rate_hz"], "t0_ground_ms": getattr(self, "t0_ground", None),
+        return {"clock": "ground", "host": self.host(), "rate_hz": self.sc["loop"]["rate_hz"], "t0_ground_ms": getattr(self, "t0_ground", None),
                 "handover_check": self.h, "reference_margin": self.margin,
                 "late_max_ms": self.loop.late_max_ms if self.loop else None,
                 "skipped_steps": self.loop.skipped if self.loop else None,

@@ -17,6 +17,7 @@ sys.path.insert(0, str(SIM))
 
 import numpy as np  # noqa: E402
 
+from analysis import labels  # noqa: E402
 from client.clock import WRAP_MS, FcClock, OffsetFilter  # noqa: E402
 from client.controller import Command, PDPositionController, Setpoint, State  # noqa: E402
 from client.law_manager import LawManager  # noqa: E402
@@ -182,6 +183,73 @@ def test_pipeline_notices_commands_that_do_not_arrive():
     assert flight(law=Dither(0.52))[-1].reason is None
     t = flight(law=Dither(0.52), echo_until=2000)[-1]
     assert "commands not arriving" in t.reason and 2.2 < t.t < 2.5
+
+
+class FakeLink:
+    """An FC that changes its mode on command, except for the commands that get lost. Time is made up."""
+    def __init__(self, lost=0, pilot=None, mode="GUIDED", lands_after_ms=3000.0):
+        self.now, self.lost, self.pilot, self.mode, self.lands = 1000.0, lost, pilot, mode, lands_after_ms
+        self.tel, self.cmds, self.landing = FcTelemetry(), [], None
+        self.m = self
+        self._heartbeat()
+
+    def mode_mapping(self):
+        return {"BRAKE": "BRAKE", "LAND": "LAND"}
+
+    def set_mode(self, mode):
+        self.cmds.append((self.now, mode))
+        if len(self.cmds) > self.lost:
+            self.mode = mode
+
+    def _heartbeat(self):
+        if self.pilot and self.now >= self.pilot[0]:
+            self.mode = self.pilot[1]
+        if self.mode == "LAND" and self.landing is None:
+            self.landing = self.now
+        armed = self.landing is None or self.now - self.landing < self.lands
+        self.tel.feed("HEARTBEAT", {"mode": self.mode, "armed": armed}, self.now)
+
+    def pump_until(self, t):
+        self.now = t
+        self._heartbeat()
+
+
+def test_brake_and_land_are_repeated_until_confirmed_and_yield_to_a_pilot():
+    from client import ground_loop as gl
+    real = gl.ground_ms
+    try:
+        def after(what, secs, **k):
+            link = FakeLink(**k)
+            gl.ground_ms = lambda: link.now
+            loop = gl.GroundLoop(link, None, log=lambda s: None)
+            return link, *getattr(loop, what)(secs, 0.0)
+        link, _, mode = after("hold_fallback", 4.0, lost=3)
+        assert mode is None and link.mode == "BRAKE" and [c for _, c in link.cmds] == ["BRAKE"] * 4
+        link, _, mode = after("land", 60.0, lost=3, mode="BRAKE")             # a single LAND could get lost
+        assert mode is None and [c for _, c in link.cmds] == ["LAND"] * 4 and not link.tel.armed
+        assert link.now < 1000 + 4 * gl.REPEAT_MS + 3500                      # and it stops watching once disarmed
+        link, _, mode = after("land", 60.0, lost=99, mode="BRAKE", pilot=(1500.0, "LOITER"))
+        assert mode == "LOITER" and max(t for t, _ in link.cmds) < 1500       # the pilot's from then on
+        link, _, mode = after("land", 60.0, mode="BRAKE", pilot=(2000.0, "BRAKE"))
+        assert mode == "BRAKE" and len(link.cmds) == 1                        # also back to a mode that was ours
+    finally:
+        gl.ground_ms = real
+
+
+def test_a_run_on_a_computer_that_was_too_slow_is_void():
+    from runner.ground_run import GroundFlight
+    from runner.run import _flight_outcome
+    gf = GroundFlight.__new__(GroundFlight)
+    def outcome(late, gap, limit=40.0, trip=None):
+        gf.sc = {"run": {"host_late_max_ms": limit}}
+        gf.loop = SimpleNamespace(late_max_ms=late, skipped=0, period=20.0)
+        gf.link_stats = {"up": {"source_gap_max_ms": gap}}
+        return _flight_outcome(None, {"trip": trip}, gf.host())
+    assert outcome(39, 59) == ("ok", "") and outcome(500, 500, None) == ("ok", "")
+    for a in ((130, 30, 40.0, "attitude stale: 0.160 s old (limit 0.15 s)"), (130, 30), (3, 75)):
+        o, why = outcome(*a)
+        assert o == "error" and why.startswith("computer too slow"), (a, o, why)
+    assert "电脑来不及" in labels.reason_text(outcome(130, 75)[1])["zh"] and "sim" not in labels.reason_text(outcome(130, 75)[1])["zh"]
 
 
 def test_handover_window_and_its_refusals():

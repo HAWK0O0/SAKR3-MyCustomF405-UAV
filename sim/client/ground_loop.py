@@ -115,21 +115,33 @@ class GroundLoop:
     def hold_fallback(self, seconds: float, t0_ms: float, hook=None) -> tuple[list[dict], str | None]:
         """After a trip: command the fallback mode until the FC confirms it, watch for `seconds`.
         Returns (rows like outer_loop.monitor, the mode if somebody else took over meanwhile)."""
+        return self._command(self.fallback_mode, ("GUIDED",), seconds, t0_ms, hook)
+
+    def land(self, seconds: float, t0_ms: float, hook=None) -> tuple[list[dict], str | None]:
+        """After the loop: LAND until the FC confirms it, then until the vehicle is disarmed, `seconds` at most."""
+        return self._command("LAND", ("GUIDED", self.fallback_mode), seconds, t0_ms, hook, until_disarmed=True)
+
+    def _command(self, mode: str, ours: tuple[str, ...], seconds: float, t0_ms: float, hook,
+                 until_disarmed: bool = False) -> tuple[list[dict], str | None]:
+        """Command `mode` again and again until a heartbeat reports it: any single command can be lost. ours: the
+        modes it may replace because this client set them; every other one is somebody else's, and nothing is sent."""
         rows, confirmed, last_cmd = [], False, -1e12
         link, tel = self.link, self.link.tel
-        end = ground_ms() + seconds * 1e3
-        while (now := ground_ms()) < end:
-            if tel.mode not in (None, "GUIDED", self.fallback_mode):
+        start = ground_ms()
+        while (now := ground_ms()) < start + seconds * 1e3:
+            if tel.mode not in (None, mode, *(() if confirmed else ours)):
                 self.log(f"FC is in {tel.mode}: not commanded by this client")
                 return rows, tel.mode
-            if tel.mode == self.fallback_mode and not confirmed:
+            if tel.mode == mode and not confirmed:
                 confirmed = True
-                self.log(f"{self.fallback_mode} confirmed {(now - end) / 1e3 + seconds:.2f} s after the trip")
+                self.log(f"{mode} confirmed after {(now - start) / 1e3:.2f} s")
             fresh = tel.mode_rx_ms is not None and now - tel.mode_rx_ms <= HB_FRESH_MS
             if not confirmed and fresh and now - last_cmd >= REPEAT_MS:
-                link.m.set_mode(link.m.mode_mapping()[self.fallback_mode])
+                link.m.set_mode(link.m.mode_mapping()[mode])
                 last_cmd = now
             self._row(rows, now, t0_ms, hook)
+            if until_disarmed and tel.mode_rx_ms is not None and not tel.armed:
+                break
             link.pump_until(now + self.period)
         return rows, None
 
