@@ -102,7 +102,7 @@ def parse_frame(raw: dict, rx_ms: float) -> MocapFrame:
     quat, order = _one_of(raw, {"quat_wxyz": (0, 1, 2, 3), "quat_xyzw": (3, 0, 1, 2)}, "quaternion")
     vel, vscale = _one_of(raw, {"vel_mm_s": 1e-3, "vel_m_s": 1.0}, "velocity", required=False)
     q = _vec(quat, 4)
-    num = lambda k: None if raw.get(k) is None else float(raw[k])          # noqa: E731
+    num = lambda k: v if raw.get(k) is not None and math.isfinite(v := float(raw[k])) else None      # noqa: E731 - NaN: not known
     return MocapFrame(rx_ms, None if raw.get("frame") is None else int(raw["frame"]), num("t_ms"),
                       num("latency_ms"), raw.get("id"), raw.get("name"), _vec(pos, 3, scale),
                       tuple(q[i] for i in order), bool(raw.get("tracked", True)),
@@ -206,7 +206,7 @@ class MocapInput:
         self.map = FrameMap(c["axes"], c["origin_m"], c["body_yaw_deg"], c["marker_to_centre_m"])
         self.source, self.on_frame = source, on_frame
         self.fault: str | None = None
-        self.count: dict[str, int] = defaultdict(int)     # received, used, lost, source_resets, no_latency, bunched, clock_off + REJECTS
+        self.count: dict[str, int] = defaultdict(int)     # received, used, lost, source_resets, no_latency, no_number, bunched, clock_off + REJECTS
         self.body = c["body_id"]                          # None: the first tracked body is taken and kept
         self.bodies: dict = {}                            # every id seen -> name
         self.filter = OffsetFilter()
@@ -304,6 +304,7 @@ class MocapInput:
         self.last = {"t_ms": t, "rx_ms": fr.rx_ms, "pos": pos, "rpy": rpy, "latency_ms": fr.latency_ms,
                      "late_ms": sent - (self.filter.unwrap(fr.src_ms) + off) if fr.src_ms is not None else None}
         self.count["used"] += 1
+        self.count["no_number"] += fr.frame is None       # losses cannot be seen without it
         step = self.cfg["min_step_ms"]
         if self._queue and abs(t - self._queue[-1][1].t_ms) < step:
             self.count["bunched"] += 1                    # the newer one waited less: its stamp is the better one
@@ -354,7 +355,7 @@ class MocapInput:
     def stats(self) -> dict:
         n = self.count
         ours = n["received"] - n["bad_packet"] - n["other_body"]
-        return {**{k: n[k] for k in ("received", "used", "lost", "source_resets", "no_latency", "bunched", "clock_off", *REJECTS)},
+        return {**{k: n[k] for k in ("received", "used", "lost", "source_resets", "no_latency", "no_number", "bunched", "clock_off", *REJECTS)},
                 "lost_frac": n["lost"] / (ours + n["lost"]) if ours + n["lost"] else 0.0,
                 "clock_rate": self.clock_rate, "body": self.body, "bodies": {str(k): v for k, v in self.bodies.items()}}
 

@@ -90,6 +90,8 @@ def validate(cfg: dict) -> dict:
     """Everything that can be wrong without any hardware is found here. Returns cfg."""
     if cfg["fc"]["source_system"] == 255 or not 1 <= cfg["fc"]["source_system"] <= 254:
         raise ValueError("fc.source_system: 1 ... 254. 255 is the ground station's: the FC may watch its heartbeat")
+    if not 1 <= cfg["fc"]["system_id"] <= 254:
+        raise ValueError("fc.system_id: 1 ... 254. 255 is the ground station's")
     if cfg["fc"]["source_system"] == cfg["fc"]["system_id"]:
         raise ValueError("fc.source_system must differ from the vehicle's fc.system_id")
     SafetyLimits(**cfg["safety"])

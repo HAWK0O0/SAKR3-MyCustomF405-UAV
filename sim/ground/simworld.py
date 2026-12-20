@@ -13,6 +13,7 @@ serve()    the same over real MAVLink and the mocap bridge's UDP port, for the p
 from __future__ import annotations
 
 import math
+import re
 from collections import deque
 
 import numpy as np
@@ -259,6 +260,8 @@ def serve(cfg: dict, seconds: float, faults: str, seed: int, fc_to: str, mocap_t
     import socket
 
     from pymavlink import mavutil
+    if not re.fullmatch(r"udpout:(127\.\d+\.\d+\.\d+|localhost):\d+", fc_to):
+        raise ValueError(f"--fc-to {fc_to!r}: the simulated flight controller speaks on this computer only, udpout:127.0.0.1:<port>")
     M = mavutil.mavlink
     modes = {v: k for k, v in mavutil.mode_mapping_acm.items()}
     start = clock()

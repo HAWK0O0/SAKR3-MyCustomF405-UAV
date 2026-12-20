@@ -101,10 +101,14 @@ def test_telemetry_ignores_old_messages_and_counts_losses():
 
 def test_losses_in_one_block_and_overtaken_messages():
     for gap in (1, 127, 128, 200, 255, 256, 300, 400, 900):            # 5 ms apart, the counter goes round after 1.28 s
-        tel = FcTelemetry()
-        for i in [*range(1000), *range(1000 + gap, 2000 + gap)]:
-            tel.on_seq((1, 1), i % 256, 5.0 * i)
-        assert tel.seq_lost == gap, (gap, tel.seq_lost)
+        for held in (False, True):                                     # lost, or only held up and delivered in one go
+            tel = FcTelemetry()
+            for i in [*range(1000), *range(1000 + (0 if held else gap), 2000 + gap)]:
+                rx = 5.0 * max(i, 1000 + gap) if held and i >= 1000 else 5.0 * i
+                tel.on_seq((1, 1), i % 256, rx)
+                if i % 4 == 0:                                         # every fourth message has a time stamp
+                    feed_att(tel, 5.0 * i + 100, delay=rx - 5.0 * i)
+            assert tel.seq_lost == (0 if held else gap), (gap, held, tel.seq_lost)
     tel = FcTelemetry()
     for i in (0, 1, 3, 2, 4, 6, 7, 5, 8):                              # overtaken, not lost
         tel.on_seq((1, 1), i, 5.0 * i)
@@ -190,6 +194,22 @@ def flight(n=200, stream=None, att_until=math.inf, echo_until=math.inf, law=None
         p.note_sent(tk)
         sent.append(tk.thrust)
     return ticks
+
+
+def test_an_attitude_that_is_no_number_trips_and_raises_nothing():
+    sc, sup = site()
+    for field in ("roll", "pitch", "yaw"):
+        for v in (math.inf, -math.inf, math.nan):
+            tel = FcTelemetry()
+            p = GroundPipeline(tel, MocapState(Stream(), sc["state_source"]["mocap"], 0.15), PDPositionController(0.52), sup,
+                               lambda t: Setpoint((0.0, 0.0, -1.0), 0.05), delta0=0.05, hover=0.52)
+            tel.feed("HEARTBEAT", {"mode": "GUIDED", "armed": True}, 100 + OFF)
+            for i in range(6):
+                feed_att(tel, i * 20), feed_att(tel, i * 20, kind="ATTITUDE_TARGET")
+            p.start(110 + OFF)
+            f = dict(time_boot_ms=120, roll=0.0, pitch=0.0, yaw=0.0, rollspeed=0.0, pitchspeed=0.0, yawspeed=0.0)
+            tel.feed("ATTITUDE", {**f, field: v}, 128 + OFF)
+            assert p.tick(130 + OFF).reason.startswith("state fault: non-finite state"), (field, v)
 
 
 def test_pipeline_runs_is_repeatable_and_trips_for_the_right_reason():
@@ -287,7 +307,7 @@ def test_a_slow_law_and_a_stall_at_the_end_are_no_completion():
     real = (gl.ground_ms, gl.mav.send_attitude_target)
     sent = []
     try:
-        def fly(step_ms, duration=2.0, stall=None):
+        def fly(step_ms, duration=2.0, stall=None, wait=None):
             link = FakeLink()
             link.drain = link.heartbeat = link.timesync = lambda *a: None
             gl.ground_ms, gl.mav.send_attitude_target = (lambda: link.now), (lambda *a: sent.append(a[1:5]))
@@ -301,7 +321,8 @@ def test_a_slow_law_and_a_stall_at_the_end_are_no_completion():
             link.tel.clock.on_stamp(0.0, 1000.0)
             pipe = SimpleNamespace(start=lambda t: None, tick=tick, note_sent=lambda tk: None, sup=site()[1], hover=0.6)
             keep = link.pump_until
-            link.pump_until = lambda t: keep(max(t, link.now))
+            late = [wait] if wait else []                          # the computer sleeps between two steps
+            link.pump_until = lambda t: keep(max(t, link.now) + (late.pop()[1] if late and t - 1000.0 >= late[0][0] else 0.0))
             return gl.GroundLoop(link, pipe, log=lambda s: None).run(duration)
         sent.clear()
         assert fly(1.0).end_reason == "duration" and len(sent) == 101
@@ -311,6 +332,7 @@ def test_a_slow_law_and_a_stall_at_the_end_are_no_completion():
         assert sent == [(0.0, 0.0, 0.7, 0.6)]                          # not the law's: level, hover thrust, ahead of BRAKE
         r = fly(1.0, stall=(1900.0, 400.0))
         assert r.trip and "stalled" in r.trip or "the step took" in r.trip
+        assert fly(1.0, wait=(1900.0, 400.0)).trip.startswith("loop stalled: no step for 0.4")       # not a completed run
         assert labels.trip_kind("loop stalled: no step for 3.99 s (limit 0.3 s)") == "stall" and labels.trip_kind(r.trip) == "fault"
     finally:
         gl.ground_ms, gl.mav.send_attitude_target = real

@@ -8,9 +8,10 @@ marks a limit that nobody has confirmed by a measurement: such a pass means "as 
 
 Moving the vehicle by hand, propellers off (`ground check --axes`): the program asks for three moves, forward,
 right and up, each about half a metre and then still, and finds out along which axis the mocap saw the vehicle
-go, in the vehicle's own directions (through its mocap heading). While the motors are armed it asks for none.
-Tilting it by more than 10 degrees at any time compares the roll and pitch of mocap and flight controller, each
-of the two where it is tilted itself.
+go, in the vehicle's own directions (through its mocap heading). While the motors are armed, or the flight
+controller has gone silent and may have been armed since, it asks for none. Tilting it by more than 10 degrees at
+any time compares the roll and pitch of mocap and flight controller: both angles, each way it is tilted. Tilted to
+the right only, a mocap body whose nose points elsewhere shows a pitch that the flight controller does not see.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from client.state_source import circular_stats, wrap_pi
 
 MOVES = (("forward", 0, 1.0), ("right", 1, 1.0), ("up", 2, -1.0))       # name, vehicle axis (z down), sign
 MOVE_M, STILL_M, STILL_S, TILT_DEG = 0.3, 0.02, 1.0, 10.0               # what counts as a move, still, tilted
+HEARTBEAT_MS = 3000.0       # one comes every second: an older one does not tell whether the motors are armed now
 CONNECT_S = 6.0             # a first attitude up to this late is no gap: a heartbeat, then the request, perhaps a second one
 LATENCY_MIN_MS = 0.5        # a camera system needs longer: the field is not filled, or not in ms
 NO_LATENCY_MAX = 0.02       # share of the frames used without a believable latency
@@ -51,7 +53,8 @@ class Collector:
         self.moves: dict[str, tuple] = {}               # name -> displacement in vehicle axes [m]
         self.todo: list = []                            # moves still asked for
         self.base = None
-        self.axes = self.was_armed = self._warned = False
+        self.axes = self.was_armed = False
+        self._warned = None                             # why it stopped asking: armed, silent
         self._last = None
         self.say = lambda text: None
 
@@ -70,12 +73,14 @@ class Collector:
             att = tel.att
             if att and max(abs(att.roll), abs(att.pitch)) > math.radians(TILT_DEG) and math.hypot(*att.rate) < 1.0:
                 self.tilt.append((att.roll, att.pitch, last["rpy"][0], last["rpy"][1]))
-        if self.axes and tel.armed:
-            if not self._warned:
-                self.say("the motors are armed, keep away from the vehicle: disarm first")
-            self._warned, self.base = True, None
+        why = "armed" if tel.armed else "silent" if tel.mode_rx_ms is not None and now - tel.mode_rx_ms > HEARTBEAT_MS else None
+        if self.axes and why:
+            if self._warned != why:
+                self.say("the motors are armed, keep away from the vehicle: disarm first" if why == "armed" else
+                         "the flight controller is silent: nobody knows whether the motors are armed, keep away from the vehicle")
+            self._warned, self.base = why, None
         elif self.todo and (tel.mode is not None or now - self.rows[0]["ground_ms"] > 5e3):     # the first heartbeat tells whether it is armed
-            self._warned = False
+            self._warned = None
             self._move()
 
     def _still(self):
@@ -146,11 +151,12 @@ def _fc(add, core, rows, secs) -> None:
     n = tel.count["ATTITUDE"]
     if not n:
         return add("FC link", None, "no attitude received", hint="check the address, the cable or bridge, and the MAVLink setting of that port")
-    hz, least = n / secs if secs else 0.0, ck["fc_rate_min"] * cfg["fc"]["rate_hz"]
-    add("FC attitude rate", hz >= least, f"{hz:.1f} per s", f"at least {least:g}",
-        hint="--telemetry lets this program ask for the rate; otherwise set the stream rates of that port on the FC")
     t0, t1 = rows[0]["ground_ms"], rows[-1]["ground_ms"]                    # silence at either end counts as well
     wait = next((r["ground_ms"] for r in rows if math.isfinite(r["att_age_ms"])), t1) - t0
+    on = secs - (wait / 1e3 if wait <= 1e3 * CONNECT_S else 0.0)            # connecting is not part of the rate
+    hz, least = n / on if on > 0 else 0.0, ck["fc_rate_min"] * cfg["fc"]["rate_hz"]
+    add("FC attitude rate", hz >= least, f"{hz:.1f} per s", f"at least {least:g}",
+        hint="--telemetry lets this program ask for the rate; otherwise set the stream rates of that port on the FC")
     gap = max(tel.gaps.get("ATTITUDE", math.inf), t1 - (tel.att.rx_ms if tel.att else t0), wait if wait > 1e3 * CONNECT_S else 0.0) / 1e3
     add("FC longest gap", gap <= ck["fc_gap_max_s"], f"{gap:.3f} s", f"{ck['fc_gap_max_s']:g} s", hint="a law in control would be stopped by such a gap")
     st = tel.stats()
@@ -186,7 +192,9 @@ def _mocap(add, core, col, secs) -> None:
     hz = (ours - s["duplicate"] + s["lost"]) / secs if secs else 0.0
     add("Mocap frame rate", abs(hz / cfg["rate_hz"] - 1) <= ck["mocap_rate_tol"], f"{hz:.1f} per s", f"{cfg['rate_hz']:g} within {ck['mocap_rate_tol']:.0%}",
         "mocap.rate_hz", hint="set mocap.rate_hz to the rate of the mocap software")
-    add("Mocap frames lost", s["lost_frac"] <= ck["mocap_lost_max"], f"{s['lost_frac']:.2%} ({s['lost']})", f"{ck['mocap_lost_max']:.0%}", "check.mocap_lost_max")
+    add("Mocap frames lost", None if s["no_number"] else s["lost_frac"] <= ck["mocap_lost_max"],
+        f"{s['no_number']} frames without a number" if s["no_number"] else f"{s['lost_frac']:.2%} ({s['lost']})", f"{ck['mocap_lost_max']:.0%}",
+        "check.mocap_lost_max", hint="losses show only in the numbers: the bridge has to send the frame number of the mocap software" if s["no_number"] else "")
     rej = {k: s[k] for k in ("bad_packet", "duplicate", "out_of_order", "untracked", "nan", "zero", "bad_quat", "frozen", "out_of_range") if s[k]}
     add("Mocap frames not usable", sum(rej.values()) <= ck["mocap_lost_max"] * max(ours, 1), ", ".join(f"{k} {v}" for k, v in rej.items()) or "none",
         f"{ck['mocap_lost_max']:.0%}", "check.mocap_lost_max", hint="markers covered, reflections, or the body's definition")
@@ -239,17 +247,17 @@ def _together(add, core, col) -> None:
             f"scatter {cfg['align_sd_max_deg']:g} deg" + ("; no expected value set" if exp is None else f", {exp:g} +- {cfg['offset_tol_deg']:g} deg"),
             "mocap.align_sd_max_deg", hint="compass disturbed, or the nose of the mocap body points elsewhere: mocap.body_yaw_deg")
     t, said, bad, missing = np.degrees(np.array(col.tilt, float).reshape(-1, 4)), [], False, []
-    for k, name, how in ((0, "roll", "to the right"), (1, "pitch", "nose up")):      # each judged only where the FC sees it tilted that way
+    for k, name, how in ((0, "to the right", "to the right"), (1, "nose up", "nose up")):      # both angles, each way the FC sees it tilted
         u = t[np.abs(t[:, k]) > TILT_DEG]
         if len(u) < 10:
-            said.append(f"{name} not tilted")
+            said.append(f"not tilted {name}")
             missing.append(how)
             continue
-        d = float(np.median(np.abs(u[:, k] - u[:, k + 2])))
-        said.append(f"{name} differs by {d:.1f} deg (median, up to {np.abs(u[:, k]).max():.0f} deg)")
-        bad |= d > ck["tilt_diff_max_deg"]
+        d = np.median(np.abs(u[:, :2] - u[:, 2:]), axis=0)
+        said.append(f"tilted {name} by up to {np.abs(u[:, k]).max():.0f} deg: roll differs by {d[0]:.1f} deg, pitch by {d[1]:.1f} deg (median)")
+        bad |= d.max() > ck["tilt_diff_max_deg"]
     add("Roll and pitch, FC and mocap", False if bad else None if missing else True, ", ".join(said), f"{ck['tilt_diff_max_deg']:g} deg", "check.tilt_diff_max_deg",
-        hint="wrong sign or exchanged axes: mocap.axes; or the mocap body was created tilted" if bad else
+        hint="wrong sign or exchanged axes: mocap.axes; or the mocap body was created tilted or turned: mocap.body_yaw_deg" if bad else
         f"tilt it by hand by 15 degrees or more {' and '.join(missing)}, hold it for 2 s")
     for name, axis, sign in MOVES:
         if name not in col.moves:
@@ -263,7 +271,10 @@ def _together(add, core, col) -> None:
 
 def _vehicle(add, core, col) -> None:
     tel, cfg, ck, tk, rows = core.tel, core.cfg, core.cfg["check"], core.cfg["task"], col.rows
-    if tel.mode is not None:
+    if tel.mode is not None and rows[-1]["ground_ms"] - tel.mode_rx_ms > HEARTBEAT_MS and not (col.axes and col.was_armed):
+        add("FC mode", None, f"silent for {(rows[-1]['ground_ms'] - tel.mode_rx_ms) / 1e3:.1f} s, before that {tel.mode}, {'armed' if tel.armed else 'disarmed'}",
+            hint="whether the motors are armed is not known")
+    elif tel.mode is not None:
         add("FC mode", not (col.axes and col.was_armed), f"{tel.mode}, {'armed' if tel.armed else 'armed for a time' if col.was_armed else 'disarmed'}",
             "disarmed" if col.axes else "", hint="it must not be moved by hand with armed motors: disarm, take the propellers off, check again")
     v = (tel.battery or {}).get("voltage_v")
@@ -287,7 +298,8 @@ def _vehicle(add, core, col) -> None:
         add("Position inside the fence", f > 0, f"at least {f:.2f} m inside" if f > 0 else f"up to {-f:.2f} m outside", "inside", "safety.fence_rect_m",
             hint="fine if it was carried there; otherwise mocap.origin_m or safety.fence_rect_m", bad="warn")
     late = [r["late_ms"] for r in rows if math.isfinite(r.get("late_ms", math.nan))]
-    if late:
+    if late:                                              # a step that came n periods late stands for the n that were left out
+        late = np.repeat(late, 1 + (np.maximum(late, 0.0) * cfg["loop"]["rate_hz"] / 1e3).astype(int))
         add("This computer", _p(late, 99) <= ck["late_max_ms"], f"steps late by {_p(late, 50):.1f} ms median, {_p(late, 99):.1f} ms at 99 %, {max(late):.1f} ms at most",
             f"{ck['late_max_ms']:g} ms at 99 %", hint="close other programs, use mains power")
 

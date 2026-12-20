@@ -85,14 +85,17 @@ class FcTelemetry:
         self._seq: dict[tuple, int] = {}
         self._seq_rx: dict[tuple, tuple] = {}                     # first and newest receive time, messages sent between
         self.seq_seen = self.seq_lost = 0
+        self._pause: tuple | None = None                          # an outage until the FC's clock tells how long it was
+        self._fc_ms: float | None = None                          # newest time stamp of the FC, any message
         self.excess = deque(maxlen=history)                       # one-way delay above its minimum [ms]
         self.gaps: dict[str, float] = {}                          # longest gap between arrivals [ms]
         self._rx: dict[str, float] = {}
 
     # ------------------------------------------------------------------ input
     def on_seq(self, sender: tuple, seq: int, rx_ms: float | None = None) -> None:
-        """MAVLink sequence number (0..255) of any message of this sender. rx_ms: its receive time, to tell an
-        outage of more than 256 messages, after which the number has gone round, from a short one."""
+        """MAVLink sequence number (0..255) of any message of this sender. rx_ms: its receive time. After a pause
+        the number may have gone round: whether it did is decided by the FC's clock at the next time stamp
+        (_outage). A link or a computer that stood still and then delivers everything has lost nothing."""
         self.seq_seen += 1
         if sender not in self._seq:
             self._seq[sender] = seq
@@ -106,12 +109,21 @@ class FcTelemetry:
             self.seq_lost = max(0, self.seq_lost - (lost != 255))
             return
         if outage:
-            due = (rx_ms - prev) * n / (prev - first) - 1         # at the rate seen so far
-            lost += 256 * max(0, round((due - lost) / 256))
+            self._pause = (sender, n / (prev - first), lost, self._fc_ms)           # messages per ms so far
         if timed:
             self._seq_rx[sender] = (first, rx_ms, n + lost + 1)
         self.seq_lost += lost
         self._seq[sender] = seq
+
+    def _outage(self, fc_ms: float) -> None:
+        """The first time stamp after a pause: how many times did the sequence number go round meanwhile?"""
+        (sender, rate, lost, before), self._pause = self._pause, None
+        if before is None or fc_ms <= before:
+            return
+        more = 256 * max(0, round(((fc_ms - before) * rate - 1 - lost) / 256))
+        first, prev, n = self._seq_rx[sender]
+        self._seq_rx[sender] = (first, prev, n + more)
+        self.seq_lost += more
 
     def feed(self, kind: str, f: dict, rx_ms: float) -> bool:
         """One message; returns True if it was taken in."""
@@ -127,8 +139,12 @@ class FcTelemetry:
             if self.clock.resets != resets:                       # the FC rebooted: what it said before is void
                 self.att = self.lpn = self.echo = None
                 self.echoes.clear()
+                self._pause = None
             fc_ms = self.clock.one_way.unwrap(fc_ms)              # the uint32 may have gone round; kept without it
             if not self.clock.one_way.back:
+                if self._pause is not None:
+                    self._outage(fc_ms)
+                self._fc_ms = fc_ms
                 self.excess.append(rx_ms - fc_ms - self.clock.one_way.offset)
             return getattr(self, "_" + kind.lower())(f, fc_ms, rx_ms)
         if kind == "HEARTBEAT":

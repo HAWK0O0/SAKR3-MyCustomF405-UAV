@@ -65,7 +65,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--fast", action="store_true", help="as fast as possible instead of in real time")
     p.add_argument("--serve", action="store_true",
                    help="only play the hardware: MAVLink and mocap packets over UDP, for the program in another terminal")
-    p.add_argument("--fc-to", default="udpout:127.0.0.1:14550", help="--serve: where the simulated flight controller sends")
+    p.add_argument("--fc-to", default="udpout:127.0.0.1:14550", help="--serve: where the simulated flight controller sends, a port of this computer")
     return ap
 
 

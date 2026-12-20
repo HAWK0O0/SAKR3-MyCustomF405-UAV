@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import errno
 import gzip
 import hashlib
 import io
@@ -122,8 +123,9 @@ class SessionWriter:
                 if not objs:
                     continue
                 text = self._csv(objs) if k == "ticks" else "".join(map(_line, objs))
-                raw = text.encode()
-                self._f[k].write(raw if k == "events" else gzip.compress(raw, 5))
+                raw = text.encode() if k == "events" else gzip.compress(text.encode(), 5)
+                if self._f[k].write(raw) != len(raw):     # a disk that gets full takes a part and says nothing
+                    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
                 os.fsync(self._f[k].fileno())
                 self.counts[k] += len(objs)
         except Exception as e:                            # noqa: BLE001 - reported, the program goes on

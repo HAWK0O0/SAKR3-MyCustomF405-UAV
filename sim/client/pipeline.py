@@ -118,9 +118,11 @@ class GroundPipeline:
         self.state.begin(t0_ms)
 
     def acceleration(self, s: State, now_ms: float) -> tuple | None:
-        """What thrust and gravity do to the vehicle now, NED; None without a recent thrust or a hover command."""
+        """What thrust and gravity do to the vehicle now, NED; None without a recent thrust, a hover command or an
+        attitude that is a number (the supervisor trips on that)."""
         e = self.tel.echo
-        if not self.hover or e is None or self.tel.age_ms(e, now_ms) > ECHO_FRESH_MS or not math.isfinite(e.thrust):
+        if not self.hover or e is None or self.tel.age_ms(e, now_ms) > ECHO_FRESH_MS \
+                or not all(map(math.isfinite, (e.thrust, s.roll, s.pitch, s.yaw))):
             return None
         return thrust_acceleration(s, e.thrust / self.hover)
 

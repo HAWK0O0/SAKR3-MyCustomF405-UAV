@@ -137,6 +137,12 @@ def test_units_orders_and_unreadable_frames():
     assert np.allclose(a.pos, parse_frame(b, 0.0).pos) and a.quat == parse_frame(b, 0.0).quat == (1.0, 0.0, 0.0, 0.0)
     assert parse_frame(b, 0.0).vel == (0.1, 0.2, 0.3) and parse_frame(packet(1, vel_mm_s=[1e3, 0, 0]), 0.0).vel[0] == 1.0
     assert math.isnan(parse_frame(packet(1, pos_mm=[None, 0, 0]), 0.0).pos[0])
+    for bad in (math.nan, math.inf):                             # no time and no latency, not a broken clock for the whole session
+        a = parse_frame(packet(1, t_ms=bad, latency_ms=bad), 0.0)
+        assert a.src_ms is None and a.latency_ms is None
+        m = MocapInput({"body_id": 1})
+        m.feed(packet(1, t_ms=bad), 1e5), m.feed(packet(2), 1e5 + 10)
+        assert all(math.isfinite(s.t_ms) for _, s in m._queue) and m.count["used"] == 2
     m = MocapInput({"body_id": 1})
     for bad in ("{not json", "[1, 2]", {"frame": 1}, packet(1, pos_mm=[1, 2]), packet(1, pos_m=[0, 0, 1]), packet(1, quat_xyzw="abc"),
                 {**packet(1), "frame": "x"}, 7, packet(1, id=["SAKR3"]), packet(1, id={"n": 1}), "[" * 200_000):
@@ -256,7 +262,7 @@ def test_udp_replay_and_the_nokov_skeleton():
 # ---------------------------------------------------------------- settings
 def test_settings_are_strict_and_agree_with_the_simulation():
     cfg = config.load()
-    for s, text in (("safety.fence=1", "unknown setting"), ("mocap.rate_hz=fast", "does not fit"), ("fc.source_system=255", "never")[:2],
+    for s, text in (("safety.fence=1", "unknown setting"), ("mocap.rate_hz=fast", "does not fit"), ("fc.source_system=255", "never")[:2], ("fc.system_id=255", "254"),
                     ("mocap.axes=[x, y, -z]", "left-handed"), ("laws.active=x", "laws.active"), ("task.name=x", "task.name"),
                     ("safety.fence_rect_m=[-1, 1, -0.3, 0.3]", "nothing left"), ("tasks.figure8={type: trajectory, duration_s: 20.0}", "duration_s"),
                     *((f"laws.hover_thrust={v}", "between 0 and 1") for v in ("0", "1", "1.2", "-0.5", "52", ".nan", "true", "null", "fc", "[0.5]"))):
@@ -468,6 +474,21 @@ def test_inputs_are_written_before_the_steps_made_of_them():
     w.close()
     s = session.read(w.dir)
     assert w.error and not s["manifest"]["closed"] and len(s["fc"]) == 1 and not s["ticks"]
+
+
+def test_a_disk_that_takes_only_a_part_ends_the_recording():
+    class Full:
+        def __init__(self, f):
+            self.f, self.fileno, self.close = f, f.fileno, f.close
+
+        def write(self, raw):
+            return self.f.write(raw[:len(raw) // 2])
+    w = session.SessionWriter(folder("part"), {"mode": "record"})
+    w._f["mocap"] = Full(w._f["mocap"])
+    w.fc(1.0, "HEARTBEAT", {}), w.mocap({}, 2.0), w.tick({"ground_ms": 3.0})
+    w.close()
+    s = session.read(w.dir)
+    assert "No space" in w.error and not s["manifest"]["closed"] and len(s["fc"]) == 1 and not s["ticks"]
 
 
 def test_a_recording_that_stops_is_shown_and_ends_with_an_error():
@@ -688,6 +709,9 @@ def test_a_connection_reset_while_sending_is_opened_again():
         return link.opened == n
     assert opened(1)
     peer = srv.accept()[0]
+    link.upkeep(1.0)
+    peer.settimeout(2)
+    assert peer.recv(2048)[5] == 245                                          # opened by the program itself: our system id, not the default 255
     peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     peer.close()                                                              # a reset, not seen by any read()
     time.sleep(0.1)
@@ -711,6 +735,7 @@ def test_the_simulated_fc_talks_mavlink_to_another_process():
     said = []
     simworld.serve(config.load(), 0.5, "none", 1, f"udpout:127.0.0.1:{ears[0].getsockname()[1]}", ears[1].getsockname(), now_ms, time.sleep, log=said.append)
     assert ears[0].recv(2048)[:1] == b"\xfd" and json.loads(ears[1].recv(2048))["id"] == 1 and "only requests" in said[-1]
+    raises(ValueError, simworld.serve, config.load(), 0.5, "none", 1, "udpout:192.0.2.1:14550", ("127.0.0.1", 9), now_ms, time.sleep, text="this computer only")
     for s in ears:
         s.close()
 
@@ -757,6 +782,8 @@ def test_checklist_passes_a_good_bench_and_names_wrong_axes():
     nose = bench("bench_nose", sim_sets=["mocap.body_yaw_deg=90.0"])            # the body was created with the nose elsewhere
     assert nose["Move by hand: forward"].verdict == "fail" and "right or left" in nose["Move by hand: forward"].hint
     assert nose["Roll and pitch, FC and mocap"].verdict == "fail"
+    nose = bench("bench_nose", sim_sets=["mocap.body_yaw_deg=25.0"])            # too little for the moves, not for the tilt
+    assert nose["Move by hand: forward"].verdict == "ok" and nose["Roll and pitch, FC and mocap"].verdict == "fail"
     wrong = bench("bench_body", sets=["mocap.body_id=9"])
     assert wrong["Mocap body"].verdict == "fail" and wrong["Move by hand: up"].verdict == "not measured"
 
@@ -795,6 +822,7 @@ def test_checklist_judges_roll_and_pitch_each_where_it_is_tilted():
     a = math.radians(20)
     right, up, up_mirrored, right_mirrored = (a, 0.0, a, 0.0), (0.0, a, 0.0, a), (0.0, a, 0.0, -a), (a, 0.0, -a, 0.0)
     for tilt, verdict in (([right] * 150 + [up] * 100, "ok"), ([right] * 150 + [up_mirrored] * 100, "fail"), ([right_mirrored] * 50 + [up] * 100, "fail"),
+                          ([(a, 0.0, 0.87 * a, 0.48 * a)] * 50 + [up] * 100, "fail"), ([right] * 100 + [(0.0, a, -0.48 * a, 0.87 * a)] * 50, "fail"),   # nose 30 deg off
                           ([right] * 150, "not measured"), ([right] * 150 + [up_mirrored] * 5, "not measured"), ([right_mirrored] * 50, "fail"), ([], "not measured")):
         col.tilt = tilt
         assert items()["Roll and pitch, FC and mocap"].verdict == verdict, (verdict, items()["Roll and pitch, FC and mocap"])
@@ -834,6 +862,42 @@ def test_nobody_is_asked_to_carry_an_armed_vehicle():
     _, _, items = checked("armed", 5, asked=said, hook=lambda lv, now, row: setattr(lv.link.w, "armed", True))
     assert len(said) == 1 and items()["FC mode"].verdict == "fail" and items()["Move by hand: forward"].verdict == "not measured"
     assert checked("armed", 2, hook=lambda lv, now, row: setattr(lv.link.w, "armed", True))[2]()["FC mode"].verdict == "ok"      # nobody carries it
+
+
+def test_nobody_is_asked_to_carry_a_vehicle_that_may_have_been_armed():
+    def hook(lv, now, row):
+        lv.link.w.armed = row["t"] > 4                                        # not heard: the telemetry is gone since 3 s
+        first.setdefault(len(said), row["t"])
+    said, first = [], {}
+    _, _, items = checked("silent", 20, faults=[[3, 99, "outage", None]], asked=said, hook=hook)
+    assert said[-1].startswith("the flight controller is silent") and first[len(said)] < 7 and len(said) == 2, (said, first)
+    assert items()["FC mode"].verdict == "not measured" and "silent for" in items()["FC mode"].measured
+    said.clear()
+    checked("silent", 12, faults=[[3, 5, "outage", None]], asked=said)          # heard again: it starts over
+    assert said[0] == said[-1] and said[0].startswith("now move it forward") and len(said) == 3, said
+
+
+def test_checklist_does_not_blame_a_good_link_for_a_late_start():
+    for wait, verdict in ((3.2, "ok"), (5.2, "ok"), (7.0, "fail")):
+        got = checked("late", 20, faults=[[0, wait, "outage", None]])[2]()
+        assert got["FC attitude rate"].verdict == got["FC longest gap"].verdict == verdict, (wait, got["FC attitude rate"])
+
+
+def test_checklist_needs_frame_numbers_to_judge_losses():
+    n = iter(range(10**6))
+    drop = lambda r: {**r, "frame": None, "tracked": next(n) % 25 > 0}         # noqa: E731
+    got = checked("numbers", 5, change=drop)[2]()["Mocap frames lost"]
+    assert got.verdict == "not measured" and "without a number" in got.measured and "frame number" in got.hint
+    assert checked("numbers", 5)[2]()["Mocap frames lost"].verdict == "ok"
+
+
+def test_checklist_sees_a_computer_that_stood_still():
+    _, col, items = checked("slow", 12)
+    for r in col.rows:
+        r["late_ms"] = 0.2
+    assert items()["This computer"].verdict == "ok"
+    col.rows[300]["late_ms"] = 300.0                                          # 15 steps left out of 600
+    assert items()["This computer"].verdict == "fail"
 
 
 def test_a_recorded_flight_is_not_taken_for_moves_by_hand():
