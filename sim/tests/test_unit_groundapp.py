@@ -900,6 +900,26 @@ def test_checklist_sees_a_computer_that_stood_still():
     assert items()["This computer"].verdict == "fail"
 
 
+def test_a_stall_at_the_very_end_is_seen_live_and_in_the_recording():
+    class Sleeps(FastClock):                                                  # 2 s too long when the time is nearly over
+        def wait(self, due, live):
+            super().wait(due + 2_000.0 if 5_000.0 + 11_500.0 <= due < 5_000.0 + 11_530.0 else due, live)
+    f = folder("tail")
+    cfg, clk = config.load(), Sleeps(5_000.0)
+    _, link, src = simworld.make(config.load(), clk.now(), "none", 1, True)
+    lv = Live(cfg, "record", link, src, folder=f, view=None, clock=clk, auto=False, log=lambda s: None)
+    col = Collector(lv.core)
+    lv.on_row.append(col.on_row)
+    lv.run(12.0)
+    col.tail_ms = lv.tail_ms
+    got = {i.name: i for i in evaluate(lv.core, col)}
+    assert got["This computer"].verdict == "fail" and 1_900 < lv.tail_ms < 2_100
+    assert got["Mocap frame rate"].verdict == "ok", got["Mocap frame rate"]
+    assert cli.main(["check", "--session", str(f)]) == 1
+    again = {i["name"]: i["verdict"] for i in json.loads((f / "check.json").read_bytes())}
+    assert again["This computer"] == "fail" and again["Mocap frame rate"] == "ok"
+
+
 def test_a_recorded_flight_is_not_taken_for_moves_by_hand():
     def judge(f, *more):
         code = cli.main(["check", "--session", str(f), *more])

@@ -174,6 +174,7 @@ class Live:
             k += 1
             t = (now - t0) / 1e3
             if duration_s is not None and t >= duration_s:
+                self.tail_ms = late if late > self.period else 0.0            # a stall at the very end: no step follows to tell
                 break
             if self.view:
                 for text in self.view.take_commands():
@@ -230,7 +231,7 @@ class Live:
         self.link.close()
         self.source.close()
         if self.writer:
-            self.writer.close(tx=self.link.tx(), summary=self.core.summary(), steps_skipped=self.skipped,
+            self.writer.close(tx=self.link.tx(), summary=self.core.summary(), steps_skipped=self.skipped, tail_ms=self.tail_ms,
                               late_max_ms=self.late_max)
             self.log(f"session: {self.writer.dir}" + (f" is NOT COMPLETE, the recording stopped: {self.writer.error}" if self.writer.error else ""))
 

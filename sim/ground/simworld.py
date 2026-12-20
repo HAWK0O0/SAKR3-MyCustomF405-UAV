@@ -21,6 +21,7 @@ import numpy as np
 from client.controller import G, PDGains, PDPositionController, Setpoint, State
 from client.mocap_io import FrameMap, SimSource, euler_to_quat
 from client.state_source import wrap_pi
+from client.telemetry import STAMPED
 
 from .reference import task_fn
 
@@ -217,7 +218,7 @@ class SimLink:
         while self.q and self.q[0][0] <= now:
             rx, seq, kind, f = self.q.popleft()
             if tel is not None:
-                tel.on_seq((1, 1), seq, rx)
+                tel.on_seq((1, 1), seq, f["time_boot_ms"] if kind in STAMPED else None)
             out.append((rx, kind, f))
         return out
 
@@ -274,7 +275,7 @@ def serve(cfg: dict, seconds: float, faults: str, seed: int, fc_to: str, mocap_t
     link.asks = False
     log(f"simulated FC sends MAVLink to {fc_to}, simulated mocap to udp {mocap_to[0]}:{mocap_to[1]}, for {seconds:g} s")
     nums: list[int] = []                                           # sequence numbers, so that losses show in them
-    counter = type("Seq", (), {"on_seq": staticmethod(lambda sender, seq, rx: nums.append(seq))})
+    counter = type("Seq", (), {"on_seq": staticmethod(lambda sender, seq, fc_ms: nums.append(seq))})
     while (now := clock()) - start < seconds * 1e3:
         nums.clear()
         for i, (_, kind, f) in enumerate(link.read(now, counter)):

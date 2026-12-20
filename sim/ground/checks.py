@@ -56,6 +56,7 @@ class Collector:
         self.axes = self.was_armed = False
         self._warned = None                             # why it stopped asking: armed, silent
         self._last = None
+        self.tail_ms = 0.0                              # how late the computer was when the time was over
         self.say = lambda text: None
 
     def ask_moves(self, say) -> None:
@@ -138,7 +139,7 @@ def evaluate(core, col: Collector) -> list[Item]:
     rows = col.rows
     if not rows:
         return [Item("Check", "not measured", "not a single step was made")]
-    secs = (rows[-1]["ground_ms"] - rows[0]["ground_ms"]) / 1e3
+    secs = (max(rows[-1]["ground_ms"], core.tel.last_rx_ms or 0.0) - rows[0]["ground_ms"]) / 1e3     # what came after the last step counts too
     _fc(out.add, core, rows, secs)
     _mocap(out.add, core, col, secs)
     _together(out.add, core, col)
@@ -298,6 +299,8 @@ def _vehicle(add, core, col) -> None:
         add("Position inside the fence", f > 0, f"at least {f:.2f} m inside" if f > 0 else f"up to {-f:.2f} m outside", "inside", "safety.fence_rect_m",
             hint="fine if it was carried there; otherwise mocap.origin_m or safety.fence_rect_m", bad="warn")
     late = [r["late_ms"] for r in rows if math.isfinite(r.get("late_ms", math.nan))]
+    if late and col.tail_ms:
+        late.append(col.tail_ms)
     if late:                                              # a step that came n periods late stands for the n that were left out
         late = np.repeat(late, 1 + (np.maximum(late, 0.0) * cfg["loop"]["rate_hz"] / 1e3).astype(int))
         add("This computer", _p(late, 99) <= ck["late_max_ms"], f"steps late by {_p(late, 50):.1f} ms median, {_p(late, 99):.1f} ms at 99 %, {max(late):.1f} ms at most",

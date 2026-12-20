@@ -177,6 +177,7 @@ class MavLink:
 
     def _fields(self, msg, tel, rx) -> tuple[str, dict] | None:
         from client.fc_link import to_fields
+        from client.telemetry import stamp_of
         kind = msg.get_type()
         if kind == "BAD_DATA" or kind.startswith("UNKNOWN"):
             self.unusable += 1
@@ -185,7 +186,7 @@ class MavLink:
             self.seen.add(msg.get_srcSystem())
             return None
         if tel is not None:
-            tel.on_seq((msg.get_srcSystem(), msg.get_srcComponent()), msg.get_seq(), rx)
+            tel.on_seq((msg.get_srcSystem(), msg.get_srcComponent()), msg.get_seq(), stamp_of(kind, msg))
         if kind == "PARAM_VALUE":
             return kind, {"param_id": msg.param_id, "param_value": float(msg.param_value)}
         if kind == "AUTOPILOT_VERSION":

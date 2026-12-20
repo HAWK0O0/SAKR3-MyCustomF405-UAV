@@ -131,6 +131,8 @@ def _live(a, cfg: dict, mode: str, link, src, *, clock=None, manifest=None, auto
     finally:
         if view:
             view.close()
+    if col:
+        col.tail_ms = lv.tail_ms
     code = _report(lv.core, col, folder) if col else 0
     return 1 if lv.writer.error else code
 
@@ -202,6 +204,7 @@ def _check_session(a) -> int:
     counts = [f for _, kind, f in ses["fc"] if kind == "LINK"]
     if counts:                                            # sequence numbers are not recorded, what they showed is
         core.tel.seq_seen, core.tel.seq_lost = counts[-1]["seen"], counts[-1]["lost"]
+    found[0].tail_ms = ses["manifest"].get("tail_ms", 0.0)
     return _report(core, found[0], ses["dir"])
 
 

@@ -13,10 +13,11 @@ import math
 from collections import defaultdict, deque
 from dataclasses import dataclass
 
-from .clock import FcClock
+from .clock import WRAP_MS, FcClock
 
 KINDS = ("ATTITUDE", "LOCAL_POSITION_NED", "ATTITUDE_TARGET", "HEARTBEAT", "STATUSTEXT", "SYS_STATUS", "TIMESYNC")
 SEQ_LATE = 32                    # a sequence number at most this far back is an old packet, not a gap of 224 and more
+RESTART_MS = 1_000.0             # stamps that go back by more: an old packet, or the FC restarted
 STAMPED = ("ATTITUDE", "LOCAL_POSITION_NED", "ATTITUDE_TARGET")
 FIELDS = {                                                        # what is kept (and recorded) of each kind
     "ATTITUDE": ("time_boot_ms", "roll", "pitch", "yaw", "rollspeed", "pitchspeed", "yawspeed"),
@@ -65,6 +66,27 @@ class Echo:
     thrust: float
 
 
+class _Sender:
+    """What on_seq() knows about one sender."""
+    __slots__ = ("seq", "fc", "n", "n_fc", "t", "since", "pending", "lost", "old", "marks")
+
+    def __init__(self, seq: int, fc_ms: float | None):
+        self.seq, self.fc, self.t = seq, fc_ms, 0.0               # newest number, newest stamp, the stamps made continuous
+        self.n = self.n_fc = 0                                    # messages sent so far; at the newest stamp
+        self.since = self.pending = self.lost = self.old = 0      # received, and lost, after that stamp; lost before it; old stamps in a row
+        self.marks: deque = deque([(0.0, 0)] if fc_ms is not None else [], maxlen=40)        # (t, n) of the last 10 s
+
+    def rate(self) -> float:
+        """Messages sent per ms of the FC's clock; 0.0: not known yet."""
+        (t0, n0), (t1, n1) = (self.marks[0], self.marks[-1]) if self.marks else ((0.0, 0), (0.0, 0))
+        return (n1 - n0) / (t1 - t0) if t1 - t0 >= 1_000.0 else 0.0
+
+
+def stamp_of(kind: str, msg) -> float | None:
+    """The FC's time of a message that has one [ms]."""
+    return float(msg.time_boot_ms) if kind in STAMPED else None
+
+
 class FcTelemetry:
     def __init__(self, clock: FcClock | None = None, history: int = 4000):
         self.clock = clock or FcClock()
@@ -82,48 +104,55 @@ class FcTelemetry:
         self.count: dict[str, int] = defaultdict(int)
         self.stale: dict[str, int] = defaultdict(int)             # out of order or repeated, not used
         self.bad = 0                                              # non-finite attitude / position
-        self._seq: dict[tuple, int] = {}
-        self._seq_rx: dict[tuple, tuple] = {}                     # first and newest receive time, messages sent between
+        self._senders: dict[tuple, _Sender] = {}
         self.seq_seen = self.seq_lost = 0
-        self._pause: tuple | None = None                          # an outage until the FC's clock tells how long it was
-        self._fc_ms: float | None = None                          # newest time stamp of the FC, any message
         self.excess = deque(maxlen=history)                       # one-way delay above its minimum [ms]
         self.gaps: dict[str, float] = {}                          # longest gap between arrivals [ms]
         self._rx: dict[str, float] = {}
 
     # ------------------------------------------------------------------ input
-    def on_seq(self, sender: tuple, seq: int, rx_ms: float | None = None) -> None:
-        """MAVLink sequence number (0..255) of any message of this sender. rx_ms: its receive time. After a pause
-        the number may have gone round: whether it did is decided by the FC's clock at the next time stamp
-        (_outage). A link or a computer that stood still and then delivers everything has lost nothing."""
+    def on_seq(self, sender: tuple, seq: int, fc_ms: float | None = None) -> None:
+        """MAVLink sequence number (0..255) of any message of this sender, in the order received. fc_ms: the message's
+        own time stamp, if it has one (stamp_of). The number goes round every 256 messages, so after a gap it does not
+        tell how many are missing: the FC's clock does, from stamp to stamp. When the messages were received plays
+        no part: a link or a computer that stood still delivers everything, or only the first part, in one go. Of a
+        sender without time stamps whole rounds stay unseen."""
         self.seq_seen += 1
-        if sender not in self._seq:
-            self._seq[sender] = seq
-            self._seq_rx[sender] = (rx_ms, rx_ms, 0)
+        s = self._senders.get(sender)
+        if s is None:
+            self._senders[sender] = _Sender(seq, fc_ms)
             return
-        lost = (seq - self._seq[sender] - 1) & 0xFF
-        first, prev, n = self._seq_rx[sender]
-        timed = rx_ms is not None and prev is not None
-        outage = timed and n >= 50 and prev > first and rx_ms - prev > 500.0
-        if lost >= 255 - SEQ_LATE and not outage:                 # overtaken on the way, counted as lost before; or sent twice
-            self.seq_lost = max(0, self.seq_lost - (lost != 255))
+        ahead = (seq - s.seq) & 0xFF                              # 1: the next one, 0: sent twice
+        step = None if fc_ms is None or s.fc is None else (fc_ms - s.fc + WRAP_MS / 2) % WRAP_MS - WRAP_MS / 2
+        if step is not None and step < -RESTART_MS:
+            s.old += 1
+            if s.old >= 3:                                        # not one old packet: the FC restarted, and so did its numbers
+                self.seq_lost -= s.pending
+                self._senders[sender] = _Sender(seq, fc_ms)
             return
-        if outage:
-            self._pause = (sender, n / (prev - first), lost, self._fc_ms)           # messages per ms so far
-        if timed:
-            self._seq_rx[sender] = (first, rx_ms, n + lost + 1)
-        self.seq_lost += lost
-        self._seq[sender] = seq
-
-    def _outage(self, fc_ms: float) -> None:
-        """The first time stamp after a pause: how many times did the sequence number go round meanwhile?"""
-        (sender, rate, lost, before), self._pause = self._pause, None
-        if before is None or fc_ms <= before:
+        due = step * s.rate() if step and s.rate() else 0.0       # messages sent since the newest stamp, by the FC's clock
+        if step is not None and step < 0 or due < 128 and (ahead == 0 or ahead >= 256 - SEQ_LATE):
+            # overtaken on the way and counted as lost before, or sent twice
+            if ahead and s.pending + s.lost:
+                self.seq_lost -= 1
+                s.pending, s.lost = (s.pending - 1, s.lost) if s.pending else (0, s.lost - 1)
             return
-        more = 256 * max(0, round(((fc_ms - before) * rate - 1 - lost) / 256))
-        first, prev, n = self._seq_rx[sender]
-        self._seq_rx[sender] = (first, prev, n + more)
-        self.seq_lost += more
+        ahead = ahead or 256
+        s.seq, s.n, s.since = seq, s.n + ahead, s.since + 1
+        s.pending += ahead - 1
+        self.seq_lost += ahead - 1
+        if fc_ms is None:
+            return
+        if step:
+            if s.since <= 20 and due:                             # otherwise messages without a stamp came meanwhile, or the rate is not known
+                more = 256 * max(0, round((due - (s.n - s.n_fc)) / 256))
+                s.n, s.pending, self.seq_lost = s.n + more, s.pending + more, self.seq_lost + more
+            elif s.since > 20:
+                s.marks.clear()
+            s.t += step
+        if not s.marks or s.t - s.marks[-1][0] >= 250.0:
+            s.marks.append((s.t, s.n))
+        s.fc, s.n_fc, s.lost, s.pending, s.since, s.old = fc_ms, s.n, s.lost + s.pending, 0, 0, 0
 
     def feed(self, kind: str, f: dict, rx_ms: float) -> bool:
         """One message; returns True if it was taken in."""
@@ -139,12 +168,8 @@ class FcTelemetry:
             if self.clock.resets != resets:                       # the FC rebooted: what it said before is void
                 self.att = self.lpn = self.echo = None
                 self.echoes.clear()
-                self._pause = None
             fc_ms = self.clock.one_way.unwrap(fc_ms)              # the uint32 may have gone round; kept without it
             if not self.clock.one_way.back:
-                if self._pause is not None:
-                    self._outage(fc_ms)
-                self._fc_ms = fc_ms
                 self.excess.append(rx_ms - fc_ms - self.clock.one_way.offset)
             return getattr(self, "_" + kind.lower())(f, fc_ms, rx_ms)
         if kind == "HEARTBEAT":

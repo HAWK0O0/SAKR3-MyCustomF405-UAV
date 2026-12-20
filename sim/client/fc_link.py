@@ -16,7 +16,7 @@ import time
 from pymavlink import mavutil
 
 from .clock import ground_ms
-from .telemetry import FIELDS, FcTelemetry
+from .telemetry import FIELDS, FcTelemetry, stamp_of
 
 M = mavutil.mavlink
 LEVELS = ("silent", "telemetry", "control")
@@ -91,7 +91,7 @@ class FcLink:
         rx = ground_ms()
         if msg.get_type() == "BAD_DATA":
             return
-        self.tel.on_seq((msg.get_srcSystem(), msg.get_srcComponent()), msg.get_seq(), rx)
+        self.tel.on_seq((msg.get_srcSystem(), msg.get_srcComponent()), msg.get_seq(), stamp_of(msg.get_type(), msg))
         f = to_fields(self.m, msg)
         if f is None:
             return

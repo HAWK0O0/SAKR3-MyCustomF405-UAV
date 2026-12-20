@@ -99,19 +99,67 @@ def test_telemetry_ignores_old_messages_and_counts_losses():
     assert tel.clock.resets == 1 and tel.att.fc_ms == 50 + 300          # after a reboot the old data are gone
 
 
+def count(msgs, stamp_every=4):
+    """FcTelemetry after messages [(number sent, sender)], 160 per s; every stamp_every-th of sender 1 has a time stamp."""
+    tel = FcTelemetry()
+    for i, who in msgs:
+        tel.on_seq((1, who), i % 256, 6.25 * i if who == 1 and i % stamp_every == 0 else None)
+    return tel
+
+
 def test_losses_in_one_block_and_overtaken_messages():
-    for gap in (1, 127, 128, 200, 255, 256, 300, 400, 900):            # 5 ms apart, the counter goes round after 1.28 s
-        for held in (False, True):                                     # lost, or only held up and delivered in one go
-            tel = FcTelemetry()
-            for i in [*range(1000), *range(1000 + (0 if held else gap), 2000 + gap)]:
-                rx = 5.0 * max(i, 1000 + gap) if held and i >= 1000 else 5.0 * i
-                tel.on_seq((1, 1), i % 256, rx)
-                if i % 4 == 0:                                         # every fourth message has a time stamp
-                    feed_att(tel, 5.0 * i + 100, delay=rx - 5.0 * i)
-            assert tel.seq_lost == (0 if held else gap), (gap, held, tel.seq_lost)
+    stream = lambda *parts: [(i, 1) for a, b in parts for i in range(a, b)]            # noqa: E731
+    for gap in (0, 1, 127, 128, 200, 223, 224, 255, 256, 257, 300, 480, 900, 9600):    # the number goes round after 1.6 s
+        assert abs(count(stream((0, 1000), (1000 + gap, 3000 + gap))).seq_lost - gap) <= 1, gap
+        # the computer stood still: the receive buffer kept the beginning, the rest is lost
+        assert abs(count(stream((0, 1100), (1100 + gap, 1150 + gap), (1150 + gap, 3000 + gap))).seq_lost - gap) <= 1, gap
+    two = count(stream((0, 1000), (1480, 2000), (2600, 3000)))
+    assert two.seq_lost == 480 + 600
+    for late in (1, 3, 6, 30):                                         # the first one after an outage is an old one
+        assert abs(count([*stream((0, 1000)), (999 - late, 1), *stream((1480, 2000))]).seq_lost - 480) <= 1, late
     tel = FcTelemetry()
     for i in (0, 1, 3, 2, 4, 6, 7, 5, 8):                              # overtaken, not lost
-        tel.on_seq((1, 1), i, 5.0 * i)
+        tel.on_seq((1, 1), i)
+    assert tel.seq_lost == 0
+    assert count([(i, 1) for i in (*range(1000), 1001, 1000, 1004, 1003, 1002, *range(1005, 1100))]).seq_lost == 0
+    assert count([(i, 1) for i in (*range(1000), 999, 999, *range(1000, 1100))]).seq_lost == 0        # sent twice
+
+
+def test_losses_with_a_second_component_on_the_link():
+    """A gimbal or the Wi-Fi bridge counts its own messages; the outage of the first is judged without them."""
+    rng = np.random.default_rng(1)
+    for every in (3, 16, 32, 160):
+        for gap in (480, 620):
+            first = int(rng.integers(0, every))
+            msgs = [(i, 1) for i in (*range(2000), *range(2000 + gap, 4000))]
+            other = {i: i // every for i in range(first, 4000, every)}
+            both = [m for i, _ in msgs for m in ([(i, 1), (other[i], 2)] if i in other else [(i, 1)])]
+            seen = sum(w == 2 for _, w in both)
+            assert count(both).seq_lost == gap + (len(other) - seen) % 256, (every, gap)
+
+
+def test_no_loss_is_invented():
+    flat = [(i, 1) for i in range(20_000)]
+    tel = FcTelemetry()                                                # a minute without a time stamp, everything received
+    for i, _ in flat:
+        tel.on_seq((1, 1), i % 256, 6.25 * i if i % 4 == 0 and not 5000 < i < 15_000 else None)
+    assert tel.seq_lost == 0
+    tel = FcTelemetry()                                                # the FC restarts: its numbers and its clock begin again
+    for i in range(1000):
+        tel.on_seq((1, 1), i % 256, 60_000 + 6.25 * i if i % 4 == 0 else None)
+    for i in range(1000):
+        tel.on_seq((1, 1), i % 256, 900 + 6.25 * i if i % 4 == 0 else None)
+    assert tel.seq_lost == 0
+    tel = FcTelemetry()                                                # the uint32 of the clock goes round
+    for i in range(2000):
+        tel.on_seq((1, 1), i % 256, (WRAP_MS - 6000 + 6.25 * i) % WRAP_MS if i % 4 == 0 else None)
+    assert tel.seq_lost == 0
+    tel = FcTelemetry()                                                # few messages at first, then the rate asked for
+    n = 0
+    for t in range(0, 20_000, 10):
+        for _ in range(2 if t > 5000 else t % 1000 == 0):
+            tel.on_seq((1, 1), n % 256, float(t))
+            n += 1
     assert tel.seq_lost == 0
 
 
