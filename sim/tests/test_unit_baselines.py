@@ -150,6 +150,18 @@ def test_the_batch_names_only_known_laws():
     assert len({s.run_id for s in specs}) == len(specs)
 
 
+def test_the_laws_of_the_extra_batch_fly():
+    """Every setting can be built as a scenario builds it; the well-tuned ones settle on the point mass."""
+    meta, specs = expand_batch(SIM / "scenarios/batches/indoor_laws_extra.yaml")
+    assert len({s.run_id for s in specs}) == len(specs) == 45
+    for s in (s for s in specs if s.scenario["run"]["seed"] == 1):
+        law, info = make_law(s.scenario["controller"], HOVER)
+        assert not info["wants"] and np.isfinite(commands(law)).all(), s.run_id
+        if s.run_id.startswith("t4_tuned."):
+            law.reset()
+            assert np.linalg.norm(fly(law)[-100:], axis=1).max() < 0.02, s.run_id
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for f in fns:
