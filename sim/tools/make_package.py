@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -28,31 +30,32 @@ PARTS = ("ground", "client", "analysis", "delivery", "params/outer_loop.parm", "
 FIRST = "delivery/README.md"                           # also as README.md at the top
 
 
-def git(*a: str) -> str:
-    return subprocess.run(["git", "-C", str(SIM), *a], check=True, capture_output=True, text=True, encoding="utf-8").stdout
+def git(*a: str, crlf: str = "true") -> bytes:
+    """crlf true: a checkout with Windows line ends does not count as changed, also when asked from Linux."""
+    return subprocess.run(["git", "-C", str(SIM), "-c", f"core.autocrlf={crlf}", *a], check=True, capture_output=True).stdout
 
 
-def files() -> list[str]:
-    out = git("ls-files", "--", *PARTS).split("\n")
-    return sorted(f for f in out if f)
+def files() -> dict[str, bytes]:
+    """The listed files as committed."""
+    with tarfile.open(fileobj=io.BytesIO(git("archive", "--format=tar", "HEAD", "--", *PARTS, crlf="false"))) as t:
+        return {m.name: t.extractfile(m).read() for m in sorted(t.getmembers(), key=lambda m: m.name) if m.isfile()}
 
 
 def pack(out: Path) -> Path:
-    dirty = git("status", "--porcelain", "--", *PARTS).strip()
+    dirty = git("status", "--porcelain", "--", *PARTS).decode().strip()
     if dirty:
         raise SystemExit(f"not committed:\n{dirty}")
     from ground import VERSION
-    names, commit = files(), git("rev-parse", "--short", "HEAD").strip()
+    data, commit = files(), git("rev-parse", "--short", "HEAD").decode().strip()
     top = f"sakr3-ground-{VERSION}-{commit}"
     out.mkdir(parents=True, exist_ok=True)
     target, sums = out / f"{top}.zip", []
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, src in [("README.md", FIRST)] + [(n, n) for n in names]:
-            data = (SIM / src).read_bytes()
-            z.writestr(f"{top}/{name}", data)
-            sums.append(f"{hashlib.sha256(data).hexdigest()}  {name}")
+        for name, raw in {"README.md": data[FIRST], **data}.items():
+            z.writestr(f"{top}/{name}", raw)
+            sums.append(f"{hashlib.sha256(raw).hexdigest()}  {name}")
         z.writestr(f"{top}/MANIFEST.txt", "\n".join(sums) + "\n")
-    print(f"{target}: {len(names)} files, {target.stat().st_size / 1024:.0f} KB")
+    print(f"{target}: {len(data)} files, {target.stat().st_size / 1024:.0f} KB")
     return target
 
 
