@@ -52,7 +52,11 @@ def test_offset_filter_takes_the_fastest_packet_and_survives_wrap_and_reboot():
         t = WRAP_MS - 1000 + 20 * i
         g.update(t % WRAP_MS, t + 50)
     assert abs(g.offset - 50) < 1e-6 and g.resets == 0
-    f.update(100.0, 20_000.0 + OFF)                        # the FC restarted
+    for i in range(3):                                     # one late datagram with three messages
+        f.update(100.0 + i, 20_000.0 + OFF + i)
+    assert f.resets == 0 and f.offset - OFF < 8.5
+    for i in range(20):                                    # the FC restarted
+        f.update(200.0 + 20 * i, 20_100.0 + 20 * i + OFF)
     assert f.resets == 1 and abs(f.offset - (19_900 + OFF)) < 1e-6
 
 
@@ -88,9 +92,11 @@ def test_telemetry_ignores_old_messages_and_counts_losses():
         tel.on_seq((1, 1), s)
     assert tel.seq_lost == 2 + 2 and tel.seq_seen == 6
     feed_att(tel, 130_000)
-    tel.feed("ATTITUDE", dict(time_boot_ms=50, roll=0, pitch=0, yaw=0, rollspeed=0, pitchspeed=0, yawspeed=0),
-             130_100 + OFF)
-    assert tel.clock.resets == 1 and tel.att.fc_ms == 50               # after a reboot the old data are gone
+    for k in range(16):                                                # an old datagram is not a reboot, 0.3 s of them are
+        assert tel.clock.resets == 0 and tel.att.fc_ms == 130_000
+        tel.feed("ATTITUDE", dict(time_boot_ms=50 + 20 * k, roll=0, pitch=0, yaw=0, rollspeed=0, pitchspeed=0, yawspeed=0),
+                 130_100 + 20 * k + OFF)
+    assert tel.clock.resets == 1 and tel.att.fc_ms == 50 + 300          # after a reboot the old data are gone
 
 
 def test_losses_in_one_block_and_overtaken_messages():
@@ -444,6 +450,9 @@ def test_tx_guard_lets_through_only_its_level():
     assert len(out) == n and sum(link.guard.blocked.values()) == 5     # nothing reached the port
 
 
+ST, SP = State(0.0, (0.0, 0.0, -1.0), (0.0, 0.0, 0.0), 0.0, 0.0, 0.0, (0.0, 0.0, 0.0)), Setpoint((0.0, 0.0, -1.0), 0.0)
+
+
 def test_law_manager_switches_only_when_allowed_and_blends():
     class Fixed:
         def __init__(self, th):
@@ -456,11 +465,11 @@ def test_law_manager_switches_only_when_allowed_and_blends():
             return Command(0.0, 0.0, 0.0, self.th)
     a, b = Fixed(0.4), Fixed(0.6)
     mg = LawManager({"a": a, "b": b}, "a", shadow=("b",), blend_s=0.1)
-    assert mg.step(None, None, 0.02).thrust == 0.4 and mg.shadow_out["b"].thrust == 0.6
+    assert mg.step(ST, SP, 0.02).thrust == 0.4 and mg.shadow_out["b"].thrust == 0.6
     assert mg.select("b") == (False, "switching is locked") and mg.active == "a"
     mg.allow_switch = True
     assert mg.select("b")[0] and b.resets == 1
-    th = [mg.step(None, None, 0.02).thrust for _ in range(8)]
+    th = [mg.step(ST, SP, 0.02).thrust for _ in range(8)]
     assert 0.4 <= th[0] < 0.6 and th == sorted(th) and th[-1] == 0.6 and mg.switches == [("a", "b")]
 
 

@@ -19,5 +19,10 @@ task:
     - [32.0, 2.0, 0.0, 0.0]
     - [44.0, 0.0, 0.0, 0.0]
 
+controller:
+  hover_estimate:            # in turbulence the FC's thrust scatters more: up to 0.025 in 365 flights
+    sd_max: 0.04
+    outlier: 0.10
+
 vehicle:
   mass_kg: 1.40              # regression case: pinned to the mass it was set up at (the default is now 1.30)

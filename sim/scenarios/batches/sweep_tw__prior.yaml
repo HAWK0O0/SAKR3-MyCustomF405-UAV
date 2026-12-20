@@ -15,6 +15,7 @@
 name: sweep_tw__prior
 description: thrust-to-weight sweep 1.71 -> 1.20 (1.4 kg, 100 -> 70 % thrust), circle + motor fault, hover thrust set per point
 workers: 20
+per_vehicle_settings: the hover thrust of each point is set on purpose, to see what knowing it would be worth
 groups:
   - label: circle
     base: ../tasks/circle.yaml

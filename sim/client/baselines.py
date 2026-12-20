@@ -171,4 +171,6 @@ class Baseline:
         if name not in LAWS:
             raise ValueError(f"no law named {name!r} in client/baselines.py; have {sorted(LAWS)}")
         law, args, hover = LAWS[name]
-        return getattr(law, "from_config", law)(hover_thrust if hover is None else hover, **args)
+        out = getattr(law, "from_config", law)(hover_thrust if hover is None else hover, **args)
+        out.hover_used = hover                       # for the record; None: the one it was given
+        return out

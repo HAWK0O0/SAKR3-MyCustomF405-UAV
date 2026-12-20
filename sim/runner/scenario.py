@@ -32,7 +32,7 @@ import yaml
 
 SIM = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM))
-from client.laws import PRIORS  # noqa: E402
+from client.laws import PRIORS, check_constants, resolve  # noqa: E402
 from runner.weighing import check as check_weighing  # noqa: E402
 DEFAULTS = SIM / "scenarios/defaults.yaml"
 FREE_FORM = {"environment.params", "controller.args", "pass"}
@@ -40,7 +40,7 @@ SHORT = {"run.seed": "s", "run.speedup": "x", "vehicle.mass_kg": "m", "vehicle.d
          "environment.wind.speed_ms": "w", "environment.wind.dir_deg": "wd",
          "environment.wind.turbulence_ms": "wt", "controller.law": "law", "controller.hover_thrust": "ht",
          "state_source.type": "src", "state_source.mocap.delay_s": "md", "state_source.mocap.rate_hz": "mr",
-         "state_source.mocap.frame_yaw_deg": "fy", "state_source.mocap.align_heading": "al",
+         "safety.brake_delay_s": "bd", "state_source.mocap.frame_yaw_deg": "fy", "state_source.mocap.align_heading": "al",
          "link.up.delay_s": "ud", "link.down.delay_s": "dd", "link.up.drop_prob": "up", "link.down.drop_prob": "dp"}
 
 
@@ -90,6 +90,31 @@ def set_dotted(sc: dict, key: str, value) -> None:
     d[parts[-1]] = copy.deepcopy(value)
 
 
+def apply(sc: dict, settings: dict) -> dict:
+    """Dotted settings onto a scenario, in place. Another law starts without the constants of the one before."""
+    law = settings.get("controller.law", settings.get("controller", {}).get("law"))
+    if law is not None and law != sc["controller"]["law"]:
+        sc["controller"]["args"] = {}
+    for k, v in settings.items():
+        set_dotted(sc, k, v)
+    return sc
+
+
+def one_design(specs: list) -> None:
+    """Constants and a hover command given as a number are the law's design: not chosen per vehicle. Refused: two
+    vehicles that are each flown with settings the other one never sees, however the batch file spells it."""
+    used: dict = {}
+    for s in specs:
+        c, v = s.scenario["controller"], s.scenario["vehicle"]
+        ht = c["hover_thrust"] if not isinstance(c["hover_thrust"], str) else None
+        used.setdefault(c["law"], {}).setdefault((v["mass_kg"], v["derate"]), set()).add(json.dumps([c.get("args") or {}, ht], sort_keys=True))
+    for law, by in used.items():
+        for (a, sa), (b, sb) in itertools.combinations(by.items(), 2):
+            if sa - sb and sb - sa:
+                raise ValueError(f"law {law}: mass / thrust factor {a} and {b} are flown with different controller.args or "
+                                 "hover_thrust numbers. Design constants are the same for every vehicle; sweep them separately")
+
+
 def validate(sc: dict) -> dict:
     v, task, run = sc["vehicle"], sc["task"], sc["run"]
     assert v["mass_kg"] > 0 and 0 < v["derate"] <= 1, "vehicle: mass > 0, 0 < derate <= 1"
@@ -124,6 +149,7 @@ def validate(sc: dict) -> dict:
     assert run["speedup"] > 0 and int(run["seed"]) >= 0, "run: speedup > 0, seed >= 0"
     assert run["setup_speedup"] is None or run["setup_speedup"] > 0, "run.setup_speedup: null or > 0"
     ht = sc["controller"]["hover_thrust"]
+    check_constants(resolve(sc["controller"]["law"]), sc["controller"].get("args") or {})
     assert ht in PRIORS or (isinstance(ht, (int, float)) and not isinstance(ht, bool) and 0 < ht < 1), \
         f"controller.hover_thrust: one of {PRIORS} or 0..1"
     assert (SIM / f"params/sensors_{sc['environment']['sensors']}.parm").exists(), \
@@ -145,8 +171,19 @@ def nominal_origin(sc: dict) -> tuple[float, float, float]:
     return x, y, -sc["task"]["alt_m"]
 
 
+_margins: dict[str, dict] = {}
+
+
 def task_margin(sc: dict) -> dict:
-    """Supervisor.reference_margin() of the task from the nominal handover point."""
+    """Supervisor.reference_margin() of the task from the nominal handover point. It takes 0.2 s, and the runs of
+    a batch share it."""
+    key = json.dumps([sc["task"], sc["safety"], nominal_origin(sc)], sort_keys=True)
+    if key not in _margins:
+        _margins[key] = _task_margin(sc)
+    return dict(_margins[key])
+
+
+def _task_margin(sc: dict) -> dict:
     from client.controller import Setpoint
     from client.supervisor import SafetyLimits, Supervisor
     from client.trajectory import Trajectory, trajectory_schedule
@@ -247,6 +284,9 @@ def _with_bases(path: Path, seen: tuple = ()) -> list[dict]:
 def load_scenario(src: str | Path | dict) -> dict:
     sc = _load_yaml(DEFAULTS)
     for over in ([src] if isinstance(src, dict) else _with_bases(Path(src))):
+        law = ((over or {}).get("controller") or {}).get("law")
+        if law is not None and law != sc["controller"]["law"]:
+            sc["controller"]["args"] = {}                    # not the constants of the law before
         sc = deep_merge(sc, over)
     return validate(sc)
 
@@ -309,23 +349,19 @@ def expand_batch(path: str | Path, overrides: dict | None = None) -> tuple[dict,
         clash = {k for p in points for k in p} & (set(keys) | set(fixed))
         if clash:
             raise ValueError(f"group {label!r}: {sorted(clash)} both in points and in set / sweep")
-        if any(k.startswith("controller.args") for p in points for k in p) and \
-                any(k.startswith("vehicle.") for p in points for k in p):
-            raise ValueError(f"group {label!r}: points set controller.args together with the vehicle. Design "
-                             "constants are the same for every vehicle; sweep them separately")
         for extra, combo in itertools.product(points, itertools.product(*(sweep[k] for k in keys))):
             point = {**extra, **dict(zip(keys, combo))}
             for rep in range(repeats):
-                sc = copy.deepcopy(gbase)
-                for k, v in {**fixed, **point, **overrides}.items():
-                    set_dotted(sc, k, v)
-                validate(sc)
+                sc = validate(apply(copy.deepcopy(gbase), {**fixed, **point, **overrides}))
                 rid = _run_id(label, point, rep, repeats)
                 if rid in seen:
                     raise ValueError(f"duplicate run id {rid}")
                 seen.add(rid)
                 specs.append(RunSpec(rid, label, rep, {**fixed, **point, **overrides}, sc))
+    if not b.get("per_vehicle_settings"):                    # a reason in words, for a batch that asks what it would be worth
+        one_design(specs)
     meta = {"name": b["name"], "description": b.get("description", ""), "file": str(path.resolve()),
+            "per_vehicle_settings": b.get("per_vehicle_settings"),
             "base": str(base_path) if base_path else None, "group_bases": bases, "overrides": overrides,
             "workers": int(b.get("workers", 4)), "groups": groups,
             "base_sha256": scenario_hash(base) if base is not None else None}

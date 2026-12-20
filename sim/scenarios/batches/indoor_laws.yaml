@@ -42,7 +42,7 @@ groups:
   - label: t4_figure8_link60
     base: ../indoor/t4_figure8.yaml
     headline: traj_rms_m
-    set: {link.up.delay_s: 0.060, link.down.delay_s: 0.060}
+    set: {link.up.delay_s: 0.060, link.down.delay_s: 0.060, safety.brake_delay_s: 0.17}
     sweep:
       controller.args.name: [pd_ff, pd_high, pd_lead_drag, cascade_pi, observer_pd, cascade_stiff, pd_stiff]
       run.seed: [1, 2]

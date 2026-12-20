@@ -128,7 +128,8 @@ class FcTelemetry:
                 self.att = self.lpn = self.echo = None
                 self.echoes.clear()
             fc_ms = self.clock.one_way.unwrap(fc_ms)              # the uint32 may have gone round; kept without it
-            self.excess.append(rx_ms - fc_ms - self.clock.one_way.offset)
+            if not self.clock.one_way.back:
+                self.excess.append(rx_ms - fc_ms - self.clock.one_way.offset)
             return getattr(self, "_" + kind.lower())(f, fc_ms, rx_ms)
         if kind == "HEARTBEAT":
             mode = f.get("mode")

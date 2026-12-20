@@ -10,8 +10,8 @@ groups:
     headline: traj_rms_m
     set: {controller.args: {feedforward: true}}
     points:
-      - {link.up.delay_s: 0.003, link.down.delay_s: 0.003, link.up.jitter_s: 0.001, link.down.jitter_s: 0.001, link.up.drop_prob: 0.0, link.down.drop_prob: 0.0}
-      - {link.up.delay_s: 0.020, link.down.delay_s: 0.020, link.up.jitter_s: 0.006, link.down.jitter_s: 0.006, link.up.drop_prob: 0.03, link.down.drop_prob: 0.03}
-      - {link.up.delay_s: 0.030, link.down.delay_s: 0.030, link.up.jitter_s: 0.015, link.down.jitter_s: 0.015, link.up.drop_prob: 0.05, link.down.drop_prob: 0.05}
-      - {link.up.delay_s: 0.060, link.down.delay_s: 0.060, link.up.jitter_s: 0.006, link.down.jitter_s: 0.006, link.up.drop_prob: 0.03, link.down.drop_prob: 0.03}
+      - {link.up.delay_s: 0.003, link.down.delay_s: 0.003, link.up.jitter_s: 0.001, link.down.jitter_s: 0.001, link.up.drop_prob: 0.0, link.down.drop_prob: 0.0, safety.brake_delay_s: 0.105}
+      - {link.up.delay_s: 0.020, link.down.delay_s: 0.020, safety.brake_delay_s: 0.13, link.up.jitter_s: 0.006, link.down.jitter_s: 0.006, link.up.drop_prob: 0.03, link.down.drop_prob: 0.03}
+      - {link.up.delay_s: 0.030, link.down.delay_s: 0.030, link.up.jitter_s: 0.015, link.down.jitter_s: 0.015, link.up.drop_prob: 0.05, link.down.drop_prob: 0.05, safety.brake_delay_s: 0.15}
+      - {link.up.delay_s: 0.060, link.down.delay_s: 0.060, safety.brake_delay_s: 0.17, link.up.jitter_s: 0.006, link.down.jitter_s: 0.006, link.up.drop_prob: 0.03, link.down.drop_prob: 0.03}
     sweep: {run.seed: [1, 2, 3]}

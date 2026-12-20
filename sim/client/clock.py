@@ -18,6 +18,7 @@ import time
 from collections import deque
 
 WRAP_MS = float(1 << 32)          # time_boot_ms is a uint32
+RESET_N, RESET_MS = 3, 300.0      # one old datagram with several messages is not a reboot
 
 
 def ground_ms() -> float:
@@ -30,7 +31,8 @@ class OffsetFilter:
 
     The smallest difference over the window belongs to the packet that waited least, so the result is the
     true offset plus the smallest transport delay. The window follows a slow drift. A remote clock that
-    steps back by more than reset_ms (the FC rebooted) clears the filter and is counted in `resets`; the
+    stays behind by more than reset_ms for RESET_N stamps and RESET_MS (the FC rebooted) clears the filter and is
+    counted in `resets`; before that they are old packets that came very late, and left out (`back` > 0); the
     uint32 wrap of time_boot_ms is undone; packets that arrive out of order are used, they cannot lower
     the minimum wrongly.
     """
@@ -40,7 +42,7 @@ class OffsetFilter:
         self._q: deque = deque()          # (rx, offset), offsets increasing: the head is the minimum
         self._newest: float | None = None
         self._wraps = 0.0
-        self.resets = 0
+        self.resets = self.back = 0
 
     def unwrap(self, remote_ms: float) -> float:
         r = remote_ms + self._wraps
@@ -52,9 +54,14 @@ class OffsetFilter:
     def update(self, remote_ms: float, rx_ms: float) -> float:
         """Take in one stamp; returns the offset (ground - remote) after it."""
         r = self.unwrap(float(remote_ms))
-        if self._newest is not None and self._newest - r > self.reset_ms:
+        self.back = self.back + 1 if self._newest is not None and self._newest - r > self.reset_ms else 0
+        if self.back == 1:
+            self._back_rx = rx_ms
+        if 0 < self.back < RESET_N or self.back and rx_ms - self._back_rx < RESET_MS:
+            return self._q[0][1]
+        if self.back:
             self._q.clear()
-            self._newest = None
+            self._newest, self.back = None, 0
             self.resets += 1
         self._newest = r if self._newest is None else max(self._newest, r)
         off = rx_ms - r

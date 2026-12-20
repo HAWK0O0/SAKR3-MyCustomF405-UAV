@@ -22,6 +22,7 @@ import numpy as np  # noqa: E402
 
 from client.controller import Command, PDPositionController, Setpoint, State  # noqa: E402
 from client.hover import DEFAULTS, estimate_hover  # noqa: E402
+from client.law_manager import LawManager  # noqa: E402
 from client.laws import make_law  # noqa: E402
 from client.pipeline import GroundPipeline, HandoverWindow, handover_problems  # noqa: E402
 from client.state_source import MocapSample, MocapState  # noqa: E402
@@ -29,7 +30,7 @@ from client.supervisor import SafetyLimits, Supervisor  # noqa: E402
 from client.telemetry import FcTelemetry  # noqa: E402
 from runner.ground_run import HandoverRefused  # noqa: E402
 from runner.run import law_for  # noqa: E402
-from runner.scenario import expand_batch, load_scenario, set_dotted, validate  # noqa: E402
+from runner.scenario import apply, expand_batch, load_scenario, set_dotted, validate  # noqa: E402
 from runner.weighing import weigh  # noqa: E402
 
 SITE = SIM / "scenarios" / "indoor"
@@ -54,6 +55,8 @@ class Recorder(PDPositionController):
         self.seen = []
 
     def step(self, s, sp, dt):
+        for x in (s, sp):                                           # nothing rides along outside the declared fields
+            assert set(vars(x)) == {f.name for f in dc.fields(x)}, vars(x)
         self.seen.append((dc.astuple(s), dc.astuple(sp), dt))
         return super().step(s, sp, dt)
 
@@ -68,6 +71,13 @@ class NeedsMass(Recorder):
     def step(self, s, sp, dt):
         c = super().step(s, sp, dt)
         return Command(c.roll, c.pitch, c.yaw, c.thrust + 0.001 * self.mass_kg)
+
+
+class TakesMassSilently(Recorder):
+    """Has a parameter for the mass and does not declare that it wants it."""
+    def __init__(self, hover_thrust, *a, mass_kg=None, **k):
+        super().__init__(hover_thrust, *a, **k)
+        self.mass_kg = mass_kg
 
 
 class Swallows:
@@ -119,8 +129,9 @@ def test_a_missing_weighing_is_reported_and_never_replaced():
     assert sc["preflight"]["weighed_mass"]["type"] == "none" and sc["vehicle"]["mass_kg"] == 1.30
     set_dotted(sc, "controller.law", f"{ME}:NeedsMass")
     refused(ValueError, law_for, sc, 0.53, {"mean": 0.5}, 1, text="there is no weighing")
-    _, info = make_law({"law": "pd"}, 0.5, SCALE)                   # a law that does not ask is told nothing
-    assert set(info["inputs"]) == {"hover_thrust"}
+    for law in ("pd", f"{ME}:TakesMassSilently"):                   # a law that does not ask is told nothing
+        got, info = make_law({"law": law}, 0.5, SCALE)
+        assert set(info["inputs"]) == {"hover_thrust"} and getattr(got, "mass_kg", None) is None
 
 
 def test_the_scale_is_not_the_simulated_mass():
@@ -141,14 +152,48 @@ def test_the_scale_is_not_the_simulated_mass():
 
 def test_a_batch_may_not_tune_constants_per_vehicle():
     import yaml
-    b = {"name": "x", "base": "../indoor/t1_hover.yaml", "groups": [
-        {"label": "a", "points": [{"vehicle.mass_kg": 1.2, "controller.args": {"feedforward": True}}]}]}
     p = SIM / "scenarios" / "batches" / "_unit_tmp.yaml"
+    light, heavy = {"vehicle.mass_kg": 1.2}, {"vehicle.mass_kg": 1.6}
+    k3, k5 = ({"controller.args": {"gains": {"kp_z": k}}} for k in (3.0, 5.0))
+    point = lambda *pts, **k: {"groups": [{"label": "a", "points": list(pts), **k}]}                 # noqa: E731
+    group = lambda **sets: {"groups": [{"label": n, "set": s} for n, s in sets.items()]}              # noqa: E731
+    def check(b, **top):
+        p.write_text(yaml.safe_dump({"name": "x", "base": "../indoor/t1_hover.yaml", **b, **top}))
+        return expand_batch(p)
     try:
-        p.write_text(yaml.safe_dump(b))
-        refused(ValueError, expand_batch, p, text="same for every vehicle")
+        for b in (point({**light, **k3}, {**heavy, **k5}), group(a={**light, **k3}, b={**heavy, **k5}),
+                  point({"vehicle": {**sc_vehicle(), "mass_kg": 1.2}, **k3}, {"vehicle": {**sc_vehicle(), "mass_kg": 1.6}, **k5}),
+                  point({**light, "controller.hover_thrust": 0.48}, {**heavy, "controller.hover_thrust": 0.65})):
+            refused(ValueError, check, b, text="same for every vehicle")
+            assert len(check(b, per_vehicle_settings="to see what it would be worth")[1]) == 2
+        for b in (group(a={**light, **k3}, b={**heavy, **k3}),                    # the same law for both
+                  {"groups": [{"label": "a", "sweep": {"vehicle.mass_kg": [1.2, 1.6], "controller.args.gains.kp_z": [3.0, 5.0]}}]},
+                  group(a={**light, **k3}, b={**light, **k5}, c={**heavy, **k3})):       # fewer of them on one vehicle
+            check(b)
     finally:
         p.unlink(missing_ok=True)
+
+
+def sc_vehicle():
+    return load_scenario(SITE / "t1_hover.yaml")["vehicle"]
+
+
+def test_another_law_starts_without_the_constants_of_the_first():
+    other = {"law": "client.baselines:Baseline", "args": {"name": "cascade_pi"}}
+    sc = load_scenario(SITE / "t1_hover.yaml")
+    assert sc["controller"]["args"].get("gains")                    # the default law has some
+    both = {**sc, "controller": other}
+    assert load_scenario(both)["controller"]["args"] == {"name": "cascade_pi"}
+    assert apply(copy.deepcopy(sc), {"controller.law": "client.baselines:CascadePI"})["controller"]["args"] == {}
+    assert apply(copy.deepcopy(sc), {"controller.args.name": "cascade_pi", "controller.law": other["law"]})["controller"]["args"] == other["args"]
+    refused(ValueError, load_scenario, {"controller": {"args": {"kp": 1.0}}}, text="not declared")        # found before SITL starts
+
+
+def test_a_law_that_ignores_the_measured_hover_thrust_says_so():
+    _, info = make_law({"law": "client.baselines:Baseline", "args": {"name": "pd_wrong_prior"}}, 0.526)
+    assert info["inputs"]["hover_thrust"]["value"] == 0.526 and info["inputs"]["hover_thrust"]["law_uses"] == 0.50
+    _, info = make_law({"law": "client.baselines:Baseline", "args": {"name": "pd_ff"}}, 0.526)
+    assert "law_uses" not in info["inputs"]["hover_thrust"]
 
 
 # ---------------------------------------------------------------- hover command estimate
@@ -242,6 +287,7 @@ def test_handover_uses_only_this_window():
     assert why == "" and h["fc_thrust"]["n"] == 49 and abs(h["fc_thrust"]["mean"] - 0.46) < 1e-12
     old = [(t, rx, 0.64) for t, rx, _ in good if t < 1000]
     for name, e in {"old buffer": old, "old one, then one": old + [(4002, 4004, 0.46)], "none": [],
+                    "0.9 s old on arrival": [(t, t + 900, 0.64) for t in range(2900, 4080, 20)],
                     "stops half way": [x for x in good if x[0] < 4500]}.items():
         h, why = window(e)
         assert "hover thrust estimate refused" in why and h["fc_thrust"]["mean"] is None, (name, why)
@@ -283,9 +329,11 @@ def packets(seed=1, n=150):
     return sorted(fc, key=lambda e: e[0]), mc
 
 
-def replay(fc, mc, law, until=2900, start=200):
-    """The pipeline over a recording. -> what the law was given and what it commanded, per step."""
-    sc, cfg, sup = site()
+def replay(fc, mc, law, until=2900, start=200, sc=None):
+    """The pipeline over a recording, built from the scenario `sc`. -> what the law was given and what it
+    commanded, per step."""
+    sc = sc or site()[0]
+    cfg, sup = sc["state_source"]["mocap"], Supervisor(SafetyLimits(**sc["safety"]), (0.0, 0.0))
     sup.lim.echo_timeout_s = None
     tel, q = FcTelemetry(), list(fc)
     p = GroundPipeline(tel, MocapState(Frames(mc), cfg, 0.15), law, sup,
@@ -324,7 +372,9 @@ def test_hidden_parameters_reach_neither_the_law_nor_its_commands():
     base = load_scenario(SITE / "t3_circle.yaml")
     base["controller"]["law"] = f"{ME}:NeedsMass"
     base["preflight"]["weighed_mass"].update(type="fixed", value_kg=1.30, source="scale", config_id="A")
-    hidden = {"vehicle.mass_kg": 1.6, "vehicle.derate": 0.85, "environment.wind.speed_ms": 4.0, "run.seed": 77,
+    hidden = {"state_source.mocap.jitter_s": 0.004, "state_source.mocap.drop_prob": 0.1, "state_source.mocap.outages": [[3.0, 0.1]],
+              "state_source.mocap.home_xyz_m": [0.2, 0.1, 0.0], "link.down.drop_prob": 0.1, "environment.gusts.sigma_ms": 1.0,
+              "vehicle.mass_kg": 1.6, "vehicle.derate": 0.85, "environment.wind.speed_ms": 4.0, "run.seed": 77,
               "link.up.delay_s": 0.05, "link.outages": [[9.0, 1.0, "both"]],
               "state_source.mocap.delay_s": 0.03, "state_source.mocap.noise_pos_m": 0.002,
               "task.events": [{"t_s": 20.0, "derate": 0.8}], "pass": {"traj_rms_m": 9.0}, "name": "other"}
@@ -335,7 +385,7 @@ def test_hidden_parameters_reach_neither_the_law_nor_its_commands():
         set_dotted(sc, k, v)
         law, info, _ = law_for(validate(sc), 0.53, {"mean": 0.5}, sc["run"]["seed"])
         assert info["inputs"] == ref_info["inputs"] and info["args"] == ref_info["args"], k
-        assert replay(fc, mc, law) == ref, k
+        assert replay(fc, mc, law, sc=sc) == ref, k              # state source, limits and pipeline from it as well
     sc = copy.deepcopy(base)                                         # control: the visible weighing does matter
     sc["preflight"]["weighed_mass"]["value_kg"] = 1.4
     assert replay(fc, mc, law_for(sc, 0.53, {"mean": 0.5}, 1)[0])[1] != ref[1]
@@ -361,6 +411,7 @@ def test_old_and_repeated_packets_are_not_used():
     ref = replay(fc, mc, Recorder(0.5))
     old = [(rx + 60, k, {**f, "roll": 0.5}) for rx, k, f in fc if k == "ATTITUDE"][::7]     # 60 ms late, wrong
     newest = {}
+    old += [(rx + d, k, {**f, "roll": 0.5}) for d, (rx, k, f) in zip((1100, 1500, 2200), [e for e in fc if e[1] == "ATTITUDE"][5::11])]
     dup_fc = sorted(fc + old, key=lambda e: e[0])
     late = 0
     for rx, k, f in dup_fc:
@@ -368,7 +419,7 @@ def test_old_and_repeated_packets_are_not_used():
             late += f["time_boot_ms"] <= newest.get(k, -1)
             newest[k] = max(newest.get(k, -1), f["time_boot_ms"])
     assert late == len(old)                                          # every one is behind a newer message
-    dup_mc = sorted(mc + [(rx + 25, MocapSample(s.t_ms, (9.0, 9.0, 9.0), 0.0, None)) for rx, s in mc[::9]],
+    dup_mc = sorted(mc + [(rx + 25, MocapSample(s.t_ms, tuple(v + 0.05 for v in s.pos), s.yaw, None)) for rx, s in mc[::9]],
                     key=lambda e: e[0])
     assert replay(dup_fc, dup_mc, Recorder(0.5)) == ref
 
@@ -406,6 +457,26 @@ def test_a_law_gets_copies():
     p.start(200)
     tk = p.tick(200)
     assert abs(tk.row["x"]) < 0.1 and sp.pos == (0.0, 0.0, -1.0)
+    # the old loop, and laws that run side by side
+    s = State(0.0, (0.5, 0.0, -1.0), (0.0, 0.0, 0.0), 0.0, 0.0, 0.0, (0.0, 0.0, 0.0))
+    ref = PDPositionController(0.5).step(s, sp, 0.02)
+    for first, other in (("bad", "pd"), ("pd", "bad")):
+        mg = LawManager({"bad": Spoils(0.5), "pd": PDPositionController(0.5)}, first, shadow=(other,))
+        out = {first: mg.step(s, sp, 0.02), **mg.shadow_out}
+        assert out["pd"] == ref and s.pos == (0.5, 0.0, -1.0) and sp.pos == (0.0, 0.0, -1.0)
+    src = (SIM / "client" / "outer_loop.py").read_text(encoding="utf-8")
+    assert "law.step(replace(s), replace(sp), dt)" in src
+
+
+def test_a_failing_active_law_leaves_no_old_command_of_the_others():
+    class Fails(PDPositionController):
+        def step(self, s, sp, dt):
+            raise ValueError("no")
+    s = State(0.0, (0.5, 0.0, -1.0), (0.0, 0.0, 0.0), 0.0, 0.0, 0.0, (0.0, 0.0, 0.0))
+    mg = LawManager({"a": Fails(0.5), "b": PDPositionController(0.5)}, "a", shadow=("b",))
+    for x in (0.1, 0.4):
+        refused(ValueError, mg.step, s, Setpoint((x, 0.0, -1.0), 0.0), 0.02, text="no")
+        assert mg.shadow_out["b"] == PDPositionController(0.5).step(s, Setpoint((x, 0.0, -1.0), 0.0), 0.02)
 
 
 if __name__ == "__main__":

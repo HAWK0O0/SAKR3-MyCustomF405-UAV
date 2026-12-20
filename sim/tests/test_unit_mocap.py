@@ -24,6 +24,7 @@ from analysis import labels  # noqa: E402
 from analysis.metrics import mocap_metrics  # noqa: E402
 from analysis.truth import truth_frame_mocap  # noqa: E402
 from client import mav  # noqa: E402
+from runner import mocap_sim  # noqa: E402
 from client.controller import Command, Setpoint  # noqa: E402
 from client.outer_loop import OuterLoop  # noqa: E402
 from client.state_source import (MocapSample, MocapState, Reading, VelocityEstimator,  # noqa: E402
@@ -248,6 +249,44 @@ def test_emulator_faults_on_a_mavlink1_sim_state_as_pymavlink_decodes_it():
     s._on_msg(None, _msg("ATTITUDE", time_boot_ms=20))
     s._on_msg(None, msg)
     assert "MAVLink 1" in s.fault, s.fault
+
+
+def test_the_ground_stream_stamps_with_what_is_claimed_not_with_the_truth():
+    from runner.mocap_sim import GroundSitlMocapStream
+    link = SimpleNamespace(wait_heartbeat=lambda timeout: True, recv_msg=lambda: link.q.pop(0) if link.q else None, q=[])
+    real, mocap_sim.mav.mavutil.mavlink_connection = mocap_sim.mav.mavutil.mavlink_connection, lambda *a, **k: link
+    clock = [0.0]
+    real_ms, mocap_sim.ground_ms = mocap_sim.ground_ms, lambda: clock[0]
+    try:
+        for rep, assumed, want in ((None, 0.007, 7.0), (0.010, 0.007, 10.0), ("exact", 0.007, 30.0)):
+            c = cfg(delay_s=0.030, jitter_s=0.0, reported_latency_s=rep, assumed_latency_s=assumed)
+            s, sitl, out = GroundSitlMocapStream(0, HOME, c, 1, 30), FakeSitl(), []
+            for t in range(20, 1000, 5):                          # the FC's clock is 5000 ms behind
+                a, sim, lpn = sitl.step(t, P0, np.zeros(3), 0.0)
+                link.q, clock[0] = [a, sim, lpn], t + 5000.0
+                got = s.poll(clock[0])
+                out += [(clock[0], g) for g in got]
+            caps = {k * s.period_ms + 5000.0 for k in range(200)}
+            assert len(out) > 80
+            for now, g in out:
+                rx = g.t_ms + want                                # received = stamp + what is subtracted
+                assert min(abs(rx - 30.0 - k) for k in caps) < 1e-6, (rep, rx)      # ... = capture + the true delay
+                assert rx <= now + 1e-9                           # and never handed over before that
+        c = cfg(delay_s=0.010, jitter_s=0.010, reported_latency_s=0.010, assumed_latency_s=0.0)      # held-up frames: the newest counts
+        s, sitl, got = GroundSitlMocapStream(0, HOME, c, 1, 30), FakeSitl(), []
+        for t in range(20, 3000, 5):
+            a, sim, lpn = sitl.step(t, np.array([t * 1e-3, 0.0, -1.0]), np.array([1.0, 0.0, 0.0]), 0.0)
+            link.q, clock[0] = [a, sim, lpn], t + 5000.0
+            got += s.poll(clock[0])
+        t = np.array([g.t_ms for g in got])
+        assert (np.diff(t) >= mocap_sim.MIN_STEP_MS - 1e-9).all()
+        cap = 1e3 * np.array([g.pos[0] for g in got])            # x is the capture time here
+        jit = np.random.default_rng(np.random.SeedSequence([1, mocap_sim.MOCAP_SEED_TAG, 1])).exponential(10.0, 400)
+        arr = {round(c): c + 10.0 + j for c, j in zip(s.period_ms * np.arange(math.ceil(20 / s.period_ms), 300), jit)}
+        newer = [arr.get(round(c) + 10, math.inf) < x + 10.0 for c, x in zip(cap, t)]         # frames passed over: stamp + 10 = receive time
+        assert np.mean(newer) < 0.03, np.mean(newer)
+    finally:
+        mocap_sim.mav.mavutil.mavlink_connection, mocap_sim.ground_ms = real, real_ms
 
 
 def test_emulator_delay_dropouts_and_seeds():

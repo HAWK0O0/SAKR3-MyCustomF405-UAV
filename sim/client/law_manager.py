@@ -12,6 +12,7 @@ the caller (allow_switch): on the ground, or while holding a position, never on 
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 from .controller import Command
 from .state_source import wrap_pi
@@ -56,16 +57,18 @@ class LawManager:
         return True, ""
 
     def step(self, state, setpoint, dt: float) -> Command:
-        cmd = self.laws[self.active].step(state, setpoint, dt)
+        """Every law gets its own copy of state and setpoint. shadow_out: what the others computed in this step."""
+        self.shadow_out = {}
+        for n in self.shadow:                     # first: also computed when the active law fails
+            try:
+                self.shadow_out[n] = self.laws[n].step(replace(state), replace(setpoint), dt)
+            except Exception as e:                # noqa: BLE001 - a failing shadow law must not touch the active one
+                self.shadow_out[n] = repr(e)
+        cmd = self.laws[self.active].step(replace(state), replace(setpoint), dt)
         if self._from is not None and self._since < self.blend_s:
             k, a = self._since / self.blend_s, self._from
             cmd = Command(*(p + k * (q - p) for p, q in ((a.roll, cmd.roll), (a.pitch, cmd.pitch))),
                           a.yaw + k * wrap_pi(cmd.yaw - a.yaw), a.thrust + k * (cmd.thrust - a.thrust))
         self._since += dt
         self._last = cmd
-        for n in self.shadow:                     # a failing shadow law must not touch the active one
-            try:
-                self.shadow_out[n] = self.laws[n].step(state, setpoint, dt)
-            except Exception as e:                # noqa: BLE001
-                self.shadow_out[n] = repr(e)
         return cmd

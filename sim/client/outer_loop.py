@@ -40,7 +40,7 @@ from __future__ import annotations
 import gc
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 import numpy as np
@@ -206,7 +206,7 @@ class OuterLoop:
                       else src_reason or sup.check(s))
             c0 = time.perf_counter()
             try:
-                cmd = self.law.step(s, sp, dt)
+                cmd = self.law.step(replace(s), replace(sp), dt)       # copies: what a law does to them stays there
                 fault = sup.command_fault(cmd)
             except Exception as e:                   # the law itself failed: same handling
                 cmd, fault = Command(math.nan, math.nan, math.nan, math.nan), f"controller fault: {e!r}"

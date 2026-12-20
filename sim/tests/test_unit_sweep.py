@@ -72,7 +72,7 @@ def test_points_combine_with_the_sweep_and_refuse_clashes():
         f = Path(tempfile.mkdtemp()) / "b.yaml"
         f.write_text(text.replace("TASK", str(SIM / "scenarios/tasks/circle.yaml")), encoding="utf-8")
         return f
-    _, specs = expand_batch(write("name: t\ngroups:\n  - label: g\n    base: TASK\n"
+    _, specs = expand_batch(write("name: t\nper_vehicle_settings: a test\ngroups:\n  - label: g\n    base: TASK\n"
                                   "    points: [{vehicle.derate: 0.9, controller.hover_thrust: 0.65}, {vehicle.derate: 0.8, controller.hover_thrust: 0.73}]\n"
                                   "    sweep: {run.seed: [1, 2]}\n"))
     assert [s.run_id for s in specs] == ["g__d0.9_ht0.65_s1", "g__d0.9_ht0.65_s2", "g__d0.8_ht0.73_s1", "g__d0.8_ht0.73_s2"]

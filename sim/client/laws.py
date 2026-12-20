@@ -160,6 +160,8 @@ def make_law(cfg: dict, hover_thrust: float, weighed_mass: dict | None = None, h
         given["mass_kg"], inputs["mass_kg"] = weighed["value_kg"], weighed
     args = {**copy.deepcopy(constants), **given}
     law = cls.from_config(hover_thrust, **args) if hasattr(cls, "from_config") else cls(hover_thrust, **args)
+    if getattr(law, "hover_used", None) is not None:             # it was told the measured one and ignores it
+        inputs["hover_thrust"]["law_uses"] = law.hover_used
     src = Path(inspect.getsourcefile(cls))
     info = {"law": cfg["law"], "class": f"{cls.__module__}:{cls.__qualname__}", "source": str(src),
             "source_sha256": hashlib.sha256(src.read_bytes()).hexdigest(), "args": constants, "wants": list(wants),

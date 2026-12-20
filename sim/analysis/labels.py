@@ -1381,6 +1381,14 @@ def verdict(summ: dict, chk: list[dict], loop: dict | None, events: list[dict] |
     return {"state": state, "headline": head, "detail": detail}
 
 
+def _own_hover(ctl: dict) -> float | None:
+    """The hover thrust a comparison law uses in place of the one it is told."""
+    if ctl.get("law") != "client.baselines:Baseline":
+        return None
+    from client.baselines import LAWS as entries
+    return entries.get((ctl.get("args") or {}).get("name"), (None,) * 3)[2]
+
+
 def facts(sc: dict, hover_thrust=None, seed=None, speedup=None) -> list[dict]:
     """The conditions of the run as (name, value, raw) rows."""
     veh, env, ctl = sc["vehicle"], sc["environment"], sc["controller"]
@@ -1400,8 +1408,10 @@ def facts(sc: dict, hover_thrust=None, seed=None, speedup=None) -> list[dict]:
         src = {"fc": L("读自飞控参数 MOT_THST_HOVER", "read from the FC parameter MOT_THST_HOVER"),
                "fc_out": L("飞控交接前 1 秒的实际推力", "the FC's actual thrust in the second before handover")
                }.get(ctl.get("hover_thrust", "fc"), L("场景里指定", "set in the scenario"))
+        own = _own_hover(ctl)
         rows.append({"name": L("告诉控制律的悬停推力", "Hover thrust given to the law"), "raw": f"controller.hover_thrust={ctl.get('hover_thrust', 'fc')}",
-                     "value": fill(L("{v}（{s}）", "{v} ({s})"), v=f"{hover_thrust:.3f}", s=src)})
+                     "value": fill(L("{v}（{s}）{o}", "{v} ({s}){o}"), v=f"{hover_thrust:.3f}", s=src, o=same("") if own is None else
+                                   L(f"；控制律故意改用 {own:.3f}", f"; the law uses {own:.3f} instead, on purpose"))})
     weighed = (sc.get("preflight") or {}).get("weighed_mass") or {}
     if weighed.get("type", "none") != "none":
         rows.append({"name": L("起飞前称重", "Weighing before take-off"), "raw": "preflight.weighed_mass", "value": weighing_text(weighed)})
