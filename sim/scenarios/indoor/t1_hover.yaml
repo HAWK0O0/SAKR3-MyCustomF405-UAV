@@ -1,0 +1,7 @@
+extends: _site.yaml
+name: indoor_hover
+description: T1 indoor, hold the handover point for 15 s
+task:
+  duration_s: 15.0
+  steps: [[0.0, 0.0, 0.0, 0.0]]
+pass: {seg0_final_err_m: 0.10, hold_rms_v_m: 0.05}

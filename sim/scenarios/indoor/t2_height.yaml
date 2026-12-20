@@ -1,0 +1,7 @@
+extends: _site.yaml
+name: indoor_height
+description: T2 indoor, climb by 0.25 m at 4 s and return at 14 s
+task:
+  duration_s: 24.0
+  steps: [[0.0, 0.0, 0.0, 0.0], [4.0, 0.0, 0.0, -0.25], [14.0, 0.0, 0.0, 0.0]]   # N, E, D [m]: negative D is up
+pass: {"seg*_final_err_m": 0.10, seg1_overshoot_pct: 30, seg2_overshoot_pct: 30}

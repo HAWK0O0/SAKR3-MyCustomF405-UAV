@@ -1,0 +1,8 @@
+extends: _site.yaml
+name: indoor_circle
+description: T3 indoor, two slow circles of 0.6 m radius, 12 s each
+task:
+  type: trajectory
+  duration_s: 36.0
+  trajectory: {shape: circle, size_m: 0.6, period_s: 12.0, cycles: 2.0, start_s: 4.0, ramp_s: 3.0, vertical_m: 0.0}
+pass: {traj_rms_m: 0.20, traj_max_m: 0.40, seg0_final_err_m: 0.10}

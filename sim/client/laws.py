@@ -2,7 +2,9 @@
 
 A law is any class with `step(state, setpoint, dt) -> Command` (see controller.py). It is built
 with `cls.from_config(hover_thrust, **args)` if it has that classmethod, else `cls(hover_thrust, **args)`;
-hover_thrust is chosen by hover_prior() from scenario key controller.hover_thrust.
+hover_thrust is chosen by hover_prior() from scenario key controller.hover_thrust. A law that declares
+`WANTS = ("mass_kg",)` is also given the weighed take-off mass, and the manifest says so; no law gets it
+without asking.
 
 controller.law is a short name from REGISTRY or a "package.module:ClassName" path, so new laws
 (later the RuleForge ones) plug in without changing the runner. The run manifest records the
@@ -52,12 +54,23 @@ def hover_prior(setting, mot_thst_hover: float, fc_out: float) -> float:
     return float(setting)
 
 
-def make_law(cfg: dict, hover_thrust: float):
-    """cfg = scenario['controller'] -> (law instance, info for the manifest)."""
+INSTANCE_INPUTS = ("mass_kg",)     # available to a law that asks for it
+
+
+def make_law(cfg: dict, hover_thrust: float, mass_kg: float | None = None):
+    """cfg = scenario['controller'] -> (law instance, info for the manifest). mass_kg: the weighed mass."""
     cls = resolve(cfg["law"])
     args = dict(cfg.get("args") or {})
+    wants = tuple(getattr(cls, "WANTS", ()))
+    if set(wants) - set(INSTANCE_INPUTS):
+        raise ValueError(f"law {cfg['law']!r} asks for {sorted(set(wants) - set(INSTANCE_INPUTS))}; "
+                         f"available: {INSTANCE_INPUTS}")
+    if "mass_kg" in wants:
+        if mass_kg is None:
+            raise ValueError(f"law {cfg['law']!r} needs the weighed mass")
+        args.setdefault("mass_kg", float(mass_kg))
     law = cls.from_config(hover_thrust, **args) if hasattr(cls, "from_config") else cls(hover_thrust, **args)
     src = Path(inspect.getsourcefile(cls))
     info = {"law": cfg["law"], "class": f"{cls.__module__}:{cls.__qualname__}", "source": str(src),
-            "source_sha256": hashlib.sha256(src.read_bytes()).hexdigest(), "args": args}
+            "source_sha256": hashlib.sha256(src.read_bytes()).hexdigest(), "args": args, "wants": list(wants)}
     return law, info

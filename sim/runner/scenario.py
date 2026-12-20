@@ -2,6 +2,9 @@
 
 scenario = scenarios/defaults.yaml  <-deep merge-  scenario file  <-  batch overrides (dotted keys)
 
+A scenario file may start from another one: `extends: other.yaml` (relative to the file) merges that one
+first (e.g. scenarios/indoor/_site.yaml, the site all indoor tasks share).
+
 Keys are strict: a key that is not in defaults.yaml is an error (typos must not silently run the
 default), except inside the free-form maps listed in FREE_FORM.
 
@@ -36,7 +39,8 @@ SHORT = {"run.seed": "s", "run.speedup": "x", "vehicle.mass_kg": "m", "vehicle.d
          "environment.wind.speed_ms": "w", "environment.wind.dir_deg": "wd",
          "environment.wind.turbulence_ms": "wt", "controller.law": "law", "controller.hover_thrust": "ht",
          "state_source.type": "src", "state_source.mocap.delay_s": "md", "state_source.mocap.rate_hz": "mr",
-         "state_source.mocap.frame_yaw_deg": "fy", "state_source.mocap.align_heading": "al"}
+         "state_source.mocap.frame_yaw_deg": "fy", "state_source.mocap.align_heading": "al",
+         "link.up.delay_s": "ud", "link.down.delay_s": "dd", "link.up.drop_prob": "up", "link.down.drop_prob": "dp"}
 
 
 def _load_yaml(path: Path) -> dict:
@@ -124,7 +128,66 @@ def validate(sc: dict) -> dict:
     assert (SIM / f"params/sensors_{sc['environment']['sensors']}.parm").exists(), \
         f"no params/sensors_{sc['environment']['sensors']}.parm"
     _validate_state_source(sc)
+    _validate_loop(sc)
     return sc
+
+
+def nominal_origin(sc: dict) -> tuple[float, float, float]:
+    """Where the outer loop takes over if everything goes as planned, in its state frame (z down). With
+    mocap: above SITL home's place in the mocap frame, at the takeoff altitude over the landed vehicle."""
+    if sc["state_source"]["type"] != "mocap":
+        return 0.0, 0.0, -sc["task"]["alt_m"]
+    x, y, _ = sc["state_source"]["mocap"]["home_xyz_m"]
+    return x, y, -sc["task"]["alt_m"]
+
+
+def task_margin(sc: dict) -> dict:
+    """Supervisor.reference_margin() of the task from the nominal handover point."""
+    from client.controller import Setpoint
+    from client.supervisor import SafetyLimits, Supervisor
+    from client.trajectory import Trajectory, trajectory_schedule
+    o, task = nominal_origin(sc), sc["task"]
+    if task["type"] == "trajectory":
+        fn = trajectory_schedule(o, 0.0, Trajectory.from_config(task["trajectory"]))
+    else:
+        def fn(t):
+            off = [s for s in task["steps"] if s[0] <= t + 1e-9][-1][1:]
+            return Setpoint(tuple(a + b for a, b in zip(o, off)), 0.0)
+    return Supervisor(SafetyLimits(**sc["safety"]), o[:2]).reference_margin(fn, task["duration_s"])
+
+
+def _validate_loop(sc: dict) -> None:
+    lo, link, safety = sc["loop"], sc["link"], sc["safety"]
+    assert lo["clock"] in ("fc", "ground"), "loop.clock: fc or ground"
+    assert 10 <= lo["rate_hz"] <= 200 and lo["sync_window_s"] >= 0.5, "loop: rate_hz 10..200, sync_window_s >= 0.5"
+    assert link["type"] in ("direct", "emulated"), "link.type: direct or emulated"
+    for d in ("up", "down"):
+        c = link[d]
+        assert min(c["delay_s"], c["jitter_s"], c["burst_rate_hz"]) >= 0 and 0 <= c["drop_prob"] < 1 \
+            and c["burst_mean_s"] > 0, f"link.{d}: delays, rates >= 0, 0 <= drop_prob < 1, burst_mean_s > 0"
+    dur = sc["task"]["duration_s"]
+    assert all(len(o) == 3 and 0 <= o[0] < dur and o[1] > 0 and o[2] in ("up", "down", "both")
+               for o in link["outages"]), "link.outages: [[t_s within duration, dur_s > 0, up | down | both], ...]"
+    mc, mocap = sc["state_source"]["mocap"], sc["state_source"]["type"] == "mocap"
+    if lo["clock"] == "ground":
+        assert mocap, "loop.clock ground needs state_source.type mocap"
+        assert sc["run"]["speedup"] == 1, "loop.clock ground runs in real time: run.speedup 1"
+        att = safety["att_timeout_s"] if safety["att_timeout_s"] is not None else safety["state_timeout_s"]
+        assert att > link["up"]["delay_s"] + 2.0 / lo["rate_hz"], \
+            "safety.att_timeout_s must exceed link.up.delay_s + 2 steps (every run would trip)"
+    else:
+        assert link["type"] == "direct", "link.type emulated needs loop.clock ground"
+        assert mc["jitter_s"] == 0 and mc["reported_latency_s"] is None and safety["echo_timeout_s"] is None, \
+            "state_source.mocap.jitter_s / reported_latency_s and safety.echo_timeout_s need loop.clock ground"
+    if safety["fence_type"] == "rect":
+        assert mocap, "safety.fence_type rect is fixed in the mocap frame: state_source.type mocap"
+    if safety["fence_type"] == "rect" or safety["alt_stop_check"]:
+        m = task_margin(sc)                        # raises on a bad rectangle
+        assert min(m["fence_m"], m["fence_stop_m"]) > 0, \
+            (f"the task does not fit the fence: margin {m['fence_m']:.2f} m, with braking from the worst point "
+             f"(t = {m['t_worst_s']:.1f} s) {m['fence_stop_m']:.2f} m")
+        assert m["alt_m"] > 0 and m["alt_stop_m"] > 0, \
+            f"the task does not fit the height limits: margin {m['alt_m']:.2f} m, with braking {m['alt_stop_m']:.2f} m"
 
 
 def _validate_state_source(sc: dict) -> None:
@@ -143,6 +206,11 @@ def _validate_state_source(sc: dict) -> None:
         "state_source.mocap: yaw_err_t_s >= 0, extrapolate / align_heading true or false"
     assert min(mc["align_window_s"], mc["align_sd_max_deg"], mc["offset_tol_deg"]) > 0, \
         "state_source.mocap: align_window_s, align_sd_max_deg, offset_tol_deg > 0"
+    assert mc["jitter_s"] >= 0 and (mc["reported_latency_s"] is None or mc["reported_latency_s"] >= 0), \
+        "state_source.mocap: jitter_s >= 0, reported_latency_s null or >= 0"
+    assert mc["max_jump_m"] is None or mc["max_jump_m"] > 0, "state_source.mocap.max_jump_m: null or > 0"
+    assert len(mc["home_xyz_m"]) == 3 and all(len(j) == 5 and 0 <= j[0] < dur and j[1] > 0 for j in mc["jumps"]), \
+        "state_source.mocap: home_xyz_m [x, y, height], jumps [[t_s within duration, dur_s > 0, dx, dy, dz], ...]"
     assert mc["offset_expect_deg"] is None or isinstance(mc["offset_expect_deg"], (int, float)), \
         "state_source.mocap.offset_expect_deg: null or a number"
     assert safety["heading_drift_max_deg"] > 0, "safety.heading_drift_max_deg > 0"
@@ -157,9 +225,21 @@ def _validate_state_source(sc: dict) -> None:
             "state_source.mocap: without align_heading keep |frame_yaw_deg| < 60 (at 90 the feedback turns positive)"
 
 
+def _with_bases(path: Path, seen: tuple = ()) -> list[dict]:
+    """The file's overrides preceded by those of the files it extends, oldest first."""
+    path = path.resolve()
+    if path in seen:
+        raise ValueError(f"extends: loop through {path}")
+    over = _load_yaml(path)
+    ext = over.pop("extends", None)
+    return (_with_bases(path.parent / ext, (*seen, path)) if ext else []) + [over]
+
+
 def load_scenario(src: str | Path | dict) -> dict:
-    over = src if isinstance(src, dict) else _load_yaml(Path(src))
-    return validate(deep_merge(_load_yaml(DEFAULTS), over))
+    sc = _load_yaml(DEFAULTS)
+    for over in ([src] if isinstance(src, dict) else _with_bases(Path(src))):
+        sc = deep_merge(sc, over)
+    return validate(sc)
 
 
 def scenario_hash(sc: dict) -> str:

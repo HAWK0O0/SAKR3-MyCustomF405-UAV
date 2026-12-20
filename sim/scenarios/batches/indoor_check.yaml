@@ -1,0 +1,14 @@
+# The four indoor tasks with the baseline law: hover, height change, slow circle, two laps of the
+# three-dimensional figure-eight. Seeds change the noise, the link and the dropped frames, not the task.
+# The site and its placeholders: ../indoor/_site.yaml. Run at loop speed 1 (the ground clock is real time).
+name: indoor_check
+description: indoor tasks T1-T4, baseline law, 3 seeds
+workers: 12
+common:
+  set: {controller.args: {feedforward: true}}
+  sweep: {run.seed: [1, 2, 3]}
+groups:
+  - {label: t1_hover, base: ../indoor/t1_hover.yaml, headline: hold_rms_h_m}
+  - {label: t2_height, base: ../indoor/t2_height.yaml, headline: seg1_final_err_m}
+  - {label: t3_circle, base: ../indoor/t3_circle.yaml, headline: traj_rms_m}
+  - {label: t4_figure8, base: ../indoor/t4_figure8.yaml, headline: traj_rms_m}

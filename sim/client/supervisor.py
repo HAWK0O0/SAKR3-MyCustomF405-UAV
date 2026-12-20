@@ -27,6 +27,14 @@ Checked against two SITL BRAKE stops (T6, SAKR3 1.40 kg): 1.63 m/s -> predicted 
 6.54 m from centre, 3.01 m/s -> 6.84 / 6.72 m (both slightly conservative). Stopping distance is
 ~1.6 m at 1 m/s, ~3.4 m at 2 m/s, ~5.3 m at 3 m/s.
 
+Indoors (fence_type: rect) the fence is a rectangle fixed in the state frame (the mocap frame of the
+site), not a circle around the handover point: it stays where the net is wherever the vehicle took over.
+Each side is moved inwards by body_radius_m + fence_margin_m, and both the position and the predicted
+stopping point have to stay inside. With alt_stop_check the altitude limits apply to the predicted
+stopping height as well: ArduCopter's BRAKE shapes the vertical velocity the same way (mode_brake.cpp:
+D_set_pos_target_from_climb_rate_ms(0) with BRAKE_MODE_DECEL_RATE and PSC_D_JERK). These are models of a
+working BRAKE, which needs a valid position estimate on the FC; they say nothing about a lost link.
+
 The FC-side protections stay active underneath (GUID_TIMEOUT, ANGLE_MAX, failsafes).
 """
 from __future__ import annotations
@@ -62,6 +70,15 @@ def brake_stop_point(pos, vel, accel_max: float = 7.5, jerk_max: float = 5.0, de
     return pn, pe
 
 
+def brake_stop_alt(alt: float, climb: float, accel_max: float = 7.5, jerk_max: float = 5.0,
+                   delay_s: float = 0.1) -> float:
+    """Where BRAKE stops vertically [m], climb rate up-positive. Same shaping as the horizontal one."""
+    return brake_stop_point((alt, 0.0), (climb, 0.0), accel_max, jerk_max, delay_s)[0]
+
+
+FENCES = ("circle", "rect")
+
+
 @dataclass
 class SafetyLimits:
     max_tilt_deg: float = 25.0       # command clamp on the total tilt (not per axis)
@@ -80,6 +97,34 @@ class SafetyLimits:
                                      # (FC time). TODO(mocap-real): 0.1-0.2 s once the frame rate is known
     heading_drift_max_deg: float = 10.0   # trip (mocap): FC yaw - mocap yaw moved this far from its value
                                           # at handover (ArduPilot's VISO pre-arm check also uses 10 deg)
+    # --- indoor site (all off / neutral by default: the circular fence above as before)
+    fence_type: str = "circle"       # circle: fence_radius_m around the handover point; rect: fence_rect_m
+    fence_rect_m: tuple | None = None    # rect: [x_min, x_max, y_min, y_max] of the usable area, state frame
+    body_radius_m: float = 0.0       # rect: centre of the vehicle to its outermost point, props included
+    fence_margin_m: float = 0.0      # rect: further distance kept to every side (tracking error, model error)
+    alt_stop_check: bool = False     # altitude limits also on the predicted stopping height
+    track_err_max_m: float | None = None     # trip: distance to the reference; None = not checked
+    att_timeout_s: float | None = None       # trip: attitude older than this; None = state_timeout_s
+    echo_timeout_s: float | None = None      # trip (ground loop): the FC's active target has matched none of our
+                                             # commands for this long: they do not arrive. None = not checked
+
+    def __post_init__(self):
+        if self.fence_type not in FENCES:
+            raise ValueError(f"safety.fence_type {self.fence_type!r} not in {FENCES}")
+        if self.fence_type == "rect":
+            r = self.fence_rect_m
+            if r is None or len(r) != 4:
+                raise ValueError("safety.fence_rect_m: [x_min, x_max, y_min, y_max] needed with fence_type rect")
+            self.fence_rect_m = tuple(float(v) for v in r)
+            x0, x1, y0, y1 = self.inner_rect()
+            if not (x0 < x1 and y0 < y1):
+                raise ValueError("safety.fence_rect_m: nothing left inside body_radius_m + fence_margin_m")
+
+    def inner_rect(self) -> tuple[float, float, float, float]:
+        """The rectangle the vehicle's centre may use."""
+        m = self.body_radius_m + self.fence_margin_m
+        x0, x1, y0, y1 = self.fence_rect_m
+        return x0 + m, x1 - m, y0 + m, y1 - m
 
 
 class Supervisor:
@@ -140,19 +185,67 @@ class Supervisor:
                     f"(FC yaw vs mocap yaw)")
         return None
 
-    def check(self, s: State) -> str | None:
+    def stop_point(self, pos, vel) -> tuple[float, float, float]:
+        """Where a BRAKE commanded now would stop: x, y (state frame) and altitude."""
+        lim = self.lim
+        sx, sy = brake_stop_point(pos[:2], vel[:2], lim.brake_accel, lim.brake_jerk, lim.brake_delay_s)
+        return sx, sy, brake_stop_alt(-pos[2], -vel[2], lim.brake_accel, lim.brake_jerk, lim.brake_delay_s)
+
+    def fence_distance(self, x: float, y: float) -> float:
+        """Distance of a point to the nearest side of the fence the vehicle's centre may use, > 0 inside."""
+        lim = self.lim
+        if lim.fence_type == "circle":
+            return lim.fence_radius_m - math.hypot(x - self.centre[0], y - self.centre[1])
+        x0, x1, y0, y1 = lim.inner_rect()
+        return min(x - x0, x1 - x, y - y0, y1 - y)
+
+    def reference_margin(self, setpoint_fn, duration_s: float, dt: float = 0.02) -> dict:
+        """Smallest distances to the limits along the reference itself, flown without error: of its points
+        and of the point where BRAKE would stop from there. Negative = the task does not fit. The vehicle's
+        tracking error, the real stopping distance and a lost link come on top."""
+        lim, n = self.lim, int(round(duration_s / dt))
+        out = {"fence_m": math.inf, "fence_stop_m": math.inf, "alt_m": math.inf, "alt_stop_m": math.inf,
+               "t_worst_s": 0.0}
+        for i in range(n + 1):
+            sp = setpoint_fn(i * dt)
+            sx, sy, sa = self.stop_point(sp.pos, sp.vel)
+            alt = -sp.pos[2]
+            d = self.fence_distance(sx, sy)
+            if d < out["fence_stop_m"]:
+                out["fence_stop_m"], out["t_worst_s"] = d, i * dt
+            out["fence_m"] = min(out["fence_m"], self.fence_distance(sp.pos[0], sp.pos[1]))
+            out["alt_m"] = min(out["alt_m"], alt - lim.alt_min_m, lim.alt_max_m - alt)
+            out["alt_stop_m"] = min(out["alt_stop_m"], sa - lim.alt_min_m, lim.alt_max_m - sa)
+        return out
+
+    def check(self, s: State, sp=None) -> str | None:
+        """Reason to trip on this state, else None. sp: the reference, for track_err_max_m."""
         lim = self.lim
         fault = self.state_fault(s)
         if fault:
             return fault
-        r = math.hypot(s.pos[0] - self.centre[0], s.pos[1] - self.centre[1])
         sn, se = brake_stop_point(s.pos[:2], s.vel[:2], lim.brake_accel, lim.brake_jerk, lim.brake_delay_s)
-        r_stop = math.hypot(sn - self.centre[0], se - self.centre[1])
-        if max(r, r_stop) > lim.fence_radius_m:
-            return (f"fence: at {r:.2f} m, predicted stop {r_stop:.2f} m from centre "
-                    f"> {lim.fence_radius_m} m")
+        if lim.fence_type == "circle":
+            r = math.hypot(s.pos[0] - self.centre[0], s.pos[1] - self.centre[1])
+            r_stop = math.hypot(sn - self.centre[0], se - self.centre[1])
+            if max(r, r_stop) > lim.fence_radius_m:
+                return (f"fence: at {r:.2f} m, predicted stop {r_stop:.2f} m from centre "
+                        f"> {lim.fence_radius_m} m")
+        elif min(self.fence_distance(s.pos[0], s.pos[1]), self.fence_distance(sn, se)) < 0:
+            x0, x1, y0, y1 = lim.inner_rect()
+            return (f"fence: at ({s.pos[0]:.2f}, {s.pos[1]:.2f}) m, predicted stop ({sn:.2f}, {se:.2f}) m "
+                    f"outside x [{x0:.2f}, {x1:.2f}], y [{y0:.2f}, {y1:.2f}]")
         if not lim.alt_min_m <= s.alt <= lim.alt_max_m:
             return f"altitude {s.alt:.2f} m outside [{lim.alt_min_m}, {lim.alt_max_m}]"
+        if lim.alt_stop_check:
+            a_stop = brake_stop_alt(s.alt, -s.vel[2], lim.brake_accel, lim.brake_jerk, lim.brake_delay_s)
+            if not lim.alt_min_m <= a_stop <= lim.alt_max_m:
+                return (f"altitude {s.alt:.2f} m, predicted stop {a_stop:.2f} m outside "
+                        f"[{lim.alt_min_m}, {lim.alt_max_m}]")
+        if lim.track_err_max_m is not None and sp is not None:
+            err = math.dist(s.pos, sp.pos)
+            if err > lim.track_err_max_m:
+                return f"tracking error {err:.2f} m > {lim.track_err_max_m:g} m"
         tilt = math.degrees(math.acos(max(-1.0, min(1.0, math.cos(s.roll) * math.cos(s.pitch)))))
         if tilt > lim.max_att_deg:
             return f"tilt {tilt:.1f} deg > {lim.max_att_deg}"

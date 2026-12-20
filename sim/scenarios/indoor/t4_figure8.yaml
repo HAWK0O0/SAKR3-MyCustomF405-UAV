@@ -1,0 +1,10 @@
+extends: _site.yaml
+name: indoor_figure8
+description: >
+  T4 indoor, two continuous three-dimensional figure-eights, 3.0 x 1.5 m, 0.30 m of climb, 20 s each
+  (0.67 m/s and 0.32 m/s^2 at most)
+task:
+  type: trajectory
+  duration_s: 52.0
+  trajectory: {shape: figure8, size_m: 1.5, period_s: 20.0, cycles: 2.0, start_s: 4.0, ramp_s: 3.0, vertical_m: 0.30}
+pass: {traj_rms_m: 0.20, traj_max_m: 0.40, seg0_final_err_m: 0.10}

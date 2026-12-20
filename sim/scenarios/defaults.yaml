@@ -48,6 +48,8 @@ task:
                              #     with the handover yaw)
                              #   {t_s: 10, derate: 0.85}   from now on 85 % of the variant's available thrust
                              #     (MOT_SPIN_MAX, same mapping as vehicle.derate): theta changes in flight
+  handover_xy_m: null        # ground loop: planned handover point in the mocap frame [x, y]; null = not checked
+  handover_tol_m: 0.3        # ground loop: no handover further than this from it
   pilot_modes: []            # takeover tests: a pilot / GCS on a second link sets FC modes at these outer-loop
                              # times, [{t_s: 8, mode: BRAKE}, {t_s: 14, mode: LAND}]. After a takeover the
                              # client sends nothing, so the pilot is also the one who has to land
@@ -62,6 +64,27 @@ controller:
     gains: {ki_xy: 0.2}      # pd: horizontal integrator on. Without it the PD holds 6-9 cm off in still air
                              # (SITL EKF velocity / attitude bias, see README) and ~0.5 m off in 2 m/s wind
 
+loop:                        # what paces the outer loop
+  clock: fc                  # fc: one step per position message of the FC, at that message's time (client/
+                             # outer_loop.py), as before. ground: every 1 / rate_hz on the ground computer's
+                             # clock, every stream mapped to it (client/ground_loop.py); needs state_source
+                             # mocap and run.speedup 1. The only choice once the link has delay and jitter
+  rate_hz: 50.0              # ground: step rate
+  sync_window_s: 2.0         # ground: listen this long at loop speed before handover (clock offset), then
+                             # align_window_s for the handover checks
+
+link:                        # telemetry link between the ground program and the FC
+  type: direct               # direct: SITL's own TCP port. emulated: through runner/link_sim.py (loop.clock ground)
+  up:                        # FC -> ground. PLACEHOLDERS until the Wi-Fi bridge has been measured
+    delay_s: 0.0             # fixed delay [s]
+    jitter_s: 0.0            # mean of an exponential part added to every frame [s]
+    drop_prob: 0.0           # frames lost independently
+    burst_rate_hz: 0.0       # loss bursts per second
+    burst_mean_s: 0.1        # mean length of a burst [s]
+  down: {delay_s: 0.0, jitter_s: 0.0, drop_prob: 0.0, burst_rate_hz: 0.0, burst_mean_s: 0.1}   # ground -> FC
+  reorder: false             # true: frames may overtake each other
+  outages: []                # [[t_s, dur_s, up | down | both], ...] in outer-loop time
+
 state_source:                # where the outer loop's position / velocity come from (README "Motion capture")
   type: fc                   # fc: the FC's EKF (LOCAL_POSITION_NED), as before; mocap: motion capture
                              # (attitude and rates stay the FC's; client/state_source.py)
@@ -75,6 +98,13 @@ state_source:                # where the outer loop's position / velocity come f
     burst_rate_hz: 0.0       # occlusions (several frames lost) per second of outer-loop time
     burst_mean_s: 0.1        # mean occlusion length [s] (exponential)
     outages: []              # [[t_s, dur_s], ...] scheduled outages in outer-loop time (trip tests)
+    jitter_s: 0.0            # ground loop: mean of an exponential extra delay per frame [s]
+    reported_latency_s: null # ground loop: the latency the system reports with each frame (the receiver
+                             # subtracts it from the receive time); null = delay_s, i.e. a correct report
+    max_jump_m: null         # a sample this far from where the vehicle can be is not used (wrong rigid
+                             # body, swapped markers); null = not checked
+    jumps: []                # SITL: [[t_s, dur_s, dx, dy, dz], ...] another body is reported (test of it)
+    home_xyz_m: [0.0, 0.0, 0.0]   # SITL: SITL home (the takeoff point) in the mocap frame: x, y, height
     frame_yaw_deg: 0.0       # SITL: bearing of the mocap +X axis from true north [deg]
     yaw_err_deg: 0.0         # SITL: error added to the mocap yaw only, from yaw_err_t_s (loop time) on:
     yaw_err_t_s: 0.0         #   the heading-drift trip's test
@@ -104,6 +134,19 @@ safety:                      # client supervisor, client/supervisor.py SafetyLim
   state_timeout_s: 0.3       # trip on a gap this long between state samples (FC time) or with no data (wall time)
   mocap_timeout_s: 0.15      # state_source mocap: trip when the newest sample is older (FC time). TODO(mocap-real)
   heading_drift_max_deg: 10.0  # state_source mocap: trip when FC yaw - mocap yaw moves this far from delta0
+  fence_type: circle         # circle: fence_radius_m around the handover point. rect: fence_rect_m, fixed in
+                             # the mocap frame
+  fence_rect_m: null         # rect: [x_min, x_max, y_min, y_max] of the usable area [m]
+  body_radius_m: 0.0         # rect: vehicle centre to its outermost point, props included
+  fence_margin_m: 0.0        # rect: further distance kept to every side
+  brake_accel: 7.5           # model of the FC's BRAKE for the predicted stop: BRAKE_MODE_DECEL_RATE (ArduCopter)
+  brake_jerk: 5.0            # PSC_NE_JERK / PSC_D_JERK (sakr-7.param)
+  brake_delay_s: 0.1         # until BRAKE acts: command delay of the link + mode switch + attitude lag
+  alt_stop_check: false      # altitude limits also on the predicted stopping height
+  track_err_max_m: null      # trip when this far from the reference
+  att_timeout_s: null        # trip when the attitude is older; null = state_timeout_s
+  echo_timeout_s: null       # ground loop: trip when the FC's active target has matched none of our commands
+                             # for this long (they do not arrive)
 
 metrics:
   final_window_s: 2.0        # last part of each segment used for final error / hold statistics

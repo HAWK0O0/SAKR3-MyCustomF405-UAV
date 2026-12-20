@@ -1,0 +1,17 @@
+# How much delay, jitter and loss the indoor figure-eight bears: the same link in both directions, from a
+# good Wi-Fi bridge to one that is not flyable with the limits of the site. The values are assumptions to
+# find the edge, not measurements.
+name: indoor_link
+description: indoor figure-eight, baseline law, telemetry link from good to unusable, 3 seeds
+base: ../indoor/t4_figure8.yaml
+workers: 12
+groups:
+  - label: link
+    headline: traj_rms_m
+    set: {controller.args: {feedforward: true}}
+    points:
+      - {link.up.delay_s: 0.003, link.down.delay_s: 0.003, link.up.jitter_s: 0.001, link.down.jitter_s: 0.001, link.up.drop_prob: 0.0, link.down.drop_prob: 0.0}
+      - {link.up.delay_s: 0.020, link.down.delay_s: 0.020, link.up.jitter_s: 0.006, link.down.jitter_s: 0.006, link.up.drop_prob: 0.03, link.down.drop_prob: 0.03}
+      - {link.up.delay_s: 0.030, link.down.delay_s: 0.030, link.up.jitter_s: 0.015, link.down.jitter_s: 0.015, link.up.drop_prob: 0.05, link.down.drop_prob: 0.05}
+      - {link.up.delay_s: 0.060, link.down.delay_s: 0.060, link.up.jitter_s: 0.006, link.down.jitter_s: 0.006, link.up.drop_prob: 0.03, link.down.drop_prob: 0.03}
+    sweep: {run.seed: [1, 2, 3]}

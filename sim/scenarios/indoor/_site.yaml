@@ -1,0 +1,61 @@
+# The indoor site and everything its tasks share. Not a task of its own: the files next to it extend it.
+#
+# SIMULATION ONLY. Nothing here is a clearance for the real vehicle. Every number is marked with where it
+# comes from; "placeholder" ones are to be replaced by measurements (docs of the ground program: data to send
+# back). The mocap frame: origin in the middle of the net, +x along its long side, z down, 0 at the floor.
+
+name: indoor_site
+description: Indoor site shared by the tasks of this folder
+
+vehicle:
+  mass_kg: 1.30              # measured (readme.md, 2026-12-05)
+  derate: 1.0
+
+environment:
+  sensors: flow              # the FC's own estimate indoors: optical flow + rangefinder, no GPS
+
+task:
+  alt_m: 1.0                 # handover height. About 4 propeller diameters above the floor
+  settle_s: 3.0
+  handover_xy_m: [0.0, 0.0]
+  handover_tol_m: 0.3        # placeholder
+
+loop:
+  clock: ground
+  rate_hz: 50.0              # the rate used so far; 2550 B/s to the FC, 4000 B/s back
+
+link:                        # PLACEHOLDERS for an ESP32 / ESP8266 Wi-Fi bridge: measure round trip and loss
+  type: emulated
+  up: {delay_s: 0.008, jitter_s: 0.004, drop_prob: 0.01}
+  down: {delay_s: 0.008, jitter_s: 0.004, drop_prob: 0.01}
+
+state_source:
+  type: mocap
+  mocap:
+    rate_hz: 100.0           # placeholder: the frame rate set in XINGYING
+    delay_s: 0.010           # placeholder: the SDK reports it with every frame
+    jitter_s: 0.001          # placeholder: wired LAN
+    noise_pos_m: 0.0005      # placeholder: 30 s of a still body on site
+    noise_yaw_deg: 0.2       # placeholder
+    drop_prob: 0.002         # placeholder: single frames lost
+    max_jump_m: 0.15         # 1.5 m/s x 10 ms is 0.015 m: ten times a normal step
+    home_xyz_m: [0.0, 0.0, -0.1]   # the takeoff point is the origin; SITL's ground lies 0.1 m above its home
+    align_window_s: 1.0
+
+safety:
+  fence_type: rect
+  fence_rect_m: [-3.0, 3.0, -2.0, 2.0]   # placeholder: 6 x 4 m, the size proposed for the venue
+  body_radius_m: 0.35        # half the 0.45 m diagonal + half a 10 inch propeller
+  fence_margin_m: 0.10       # placeholder: tracking error + error of the stopping model
+  alt_min_m: 0.4             # placeholder
+  alt_max_m: 1.8             # placeholder: 0.2 m below the ~2 m limit the venue may have
+  alt_stop_check: true
+  brake_delay_s: 0.12        # mode switch + attitude lag (0.1) + the link's delay to the FC
+  track_err_max_m: 0.8       # placeholder: far beyond normal tracking, inside the fence margin
+  att_timeout_s: 0.15        # attitude 7 steps old
+  mocap_timeout_s: 0.15
+  echo_timeout_s: 0.45       # just below the FC's own GUID_TIMEOUT (0.5 s)
+
+run:
+  speedup: 1.0
+  setup_speedup: 10

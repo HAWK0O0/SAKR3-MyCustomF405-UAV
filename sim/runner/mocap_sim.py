@@ -26,7 +26,9 @@ mocap_truth_err_h_rms_m: the noise-free sample against the .BIN log's SIM2.
 
 The mocap frame is SITL home NED rotated about the vertical by frame_yaw_deg (the bearing of the mocap +X
 axis from true north): n' = cos(phi) n + sin(phi) e, e' = -sin(phi) n + cos(phi) e, yaw' = yaw - phi.
-Its origin is SITL home (frame()["origin_ned"] is always 0 here; truth_frame_mocap subtracts it). The analysis rebuilds the same frame from SIM2 (analysis/truth.truth_frame_mocap).
+SITL home sits at home_xyz_m in that frame (0 by default: the origin is SITL home); indoors this places the
+takeoff point in the site. The analysis rebuilds the same frame from SIM2 (analysis/truth.truth_frame_mocap,
+which subtracts frame()["origin_ned"]).
 
 Samples are made on a grid of capture times k / rate_hz (FC clock, k counted from boot), interpolated
 between the two truth points around them (cubic Hermite with position and velocity), then:
@@ -49,6 +51,7 @@ from collections import deque
 import numpy as np
 
 from client import mav
+from client.clock import OffsetFilter, ground_ms
 from client.outer_loop import STATE_HZ, request_streams
 from client.state_source import MocapSample, wrap_pi
 
@@ -98,6 +101,7 @@ class SitlMocapStream:
         self.delay_ms = cfg["delay_s"] * 1e3
         phi = math.radians(cfg["frame_yaw_deg"])
         self.phi, self.c, self.s = phi, math.cos(phi), math.sin(phi)
+        self.x0, self.y0, self.h0 = cfg["home_xyz_m"]      # SITL home in the mocap frame: x, y, height
         self.sdk_vel = cfg["velocity"] == "sdk"
         self.outages = outage_intervals(cfg, seed, duration_s)
         _, ss_frame, ss_noise = np.random.SeedSequence([int(seed), MOCAP_SEED_TAG]).spawn(3)
@@ -201,6 +205,14 @@ class SitlMocapStream:
         iid = self.cfg["drop_prob"] > 0 and self.rng_frame.random() < self.cfg["drop_prob"]
         return iid or any(a <= lt < b for a, b in self.outages)
 
+    def _wrong_body(self, t_cap: float) -> tuple[float, float, float]:
+        if self.t0_ms is not None:
+            lt = (t_cap - self.t0_ms) / 1e3
+            for t, dur, dx, dy, dz in self.cfg["jumps"]:
+                if t <= lt < t + dur:
+                    return dx, dy, dz
+        return 0.0, 0.0, 0.0
+
     def _emit(self) -> None:
         if len(self.truth) < 2:
             return
@@ -221,12 +233,14 @@ class SitlMocapStream:
             vn, ve, vd = ((1 - s) * a + s * b for a, b in zip(v0, v1))
             yaw = y0 + wrap_pi(y1 - y0) * s
             # into the mocap frame
-            tx, ty, tz = self.c * n + self.s * e, -self.s * n + self.c * e, d
+            tx, ty, tz = self.x0 + self.c * n + self.s * e, self.y0 - self.s * n + self.c * e, d - self.h0
             tyaw = wrap_pi(yaw - self.phi)
             if self.t0_ms is not None and tc >= self.t0_ms + cfg["yaw_err_t_s"] * 1e3:
                 tyaw = wrap_pi(tyaw + math.radians(cfg["yaw_err_deg"]))
             z = self._normals(4)
             x, y, zz = tx + cfg["noise_pos_m"] * z[0], ty + cfg["noise_pos_m"] * z[1], tz + cfg["noise_pos_m"] * z[2]
+            bx, by, bz = self._wrong_body(tc)              # another rigid body is reported (test)
+            x, y, zz = x + bx, y + by, zz + bz
             myaw = wrap_pi(tyaw + math.radians(cfg["noise_yaw_deg"]) * z[3])
             vel = None
             if self.sdk_vel:
@@ -254,8 +268,10 @@ class SitlMocapStream:
 
     # ------------------------------------------------------------------ records
     def frame(self) -> dict:
-        return {"ref": "sitl_home", "origin_ned": [0.0, 0.0, 0.0], "yaw_deg": float(self.cfg["frame_yaw_deg"]),
-                "home_int": [self.lat_h, self.lon_h, self.alt_h]}
+        # origin_ned: the mocap frame's origin relative to SITL home, NED (truth_frame_mocap subtracts it)
+        o = (-(self.c * self.x0 - self.s * self.y0), -(self.s * self.x0 + self.c * self.y0), self.h0)
+        return {"ref": "sitl_home", "origin_ned": [v + 0.0 for v in o], "yaw_deg": float(self.cfg["frame_yaw_deg"]),
+                "home_int": [self.lat_h, self.lon_h, self.alt_h], "home_xyz_m": [self.x0, self.y0, self.h0]}
 
     def stats(self) -> dict:
         return {**self.n, "pair_gap_max_ms": self.pair_gap_max, "fault": self.fault,
@@ -265,3 +281,75 @@ class SitlMocapStream:
         """Every sample made (also the lost ones), for mocap.csv.gz: measured and noise-free (t*) values."""
         cols = list(zip(*self.log)) if self.log else [[] for _ in LOG_COLUMNS]
         return dict(zip(LOG_COLUMNS, (list(c) for c in cols)))
+
+
+class GroundSitlMocapStream(SitlMocapStream):
+    """The SITL mocap for the ground loop (loop.clock: ground): the same samples, on the ground clock.
+
+    The truth comes over a link of its own (SITL SERIAL2, tcp 5763 + 10 I), as the mocap's cable is
+    separate from the telemetry: delays and losses of the emulated telemetry link do not touch it. Truth
+    arrives every 1000 / TRUTH_HZ ms, so a sample exists at most that much after its capture time; delay_s
+    has to be at least this long to be emulated as set.
+
+    A sample is received at  capture + delay_s + jitter (exponential, mean jitter_s), never before an
+    earlier one, and is stamped like the real receiver does it: receive time minus the latency the system
+    reports. reported_latency_s: null = the true delay_s; a number = what the system claims, so that a wrong
+    claim can be tested. The jitter is never part of the claim: it makes the sample look younger than it is.
+
+    Start it at loop speed 1, shortly before handover: the ground clock is real time."""
+
+    TRUTH_HZ = 200.0
+
+    def __init__(self, port: int, home: str, cfg: dict, seed: int, duration_s: float):
+        m = mav.mavutil.mavlink_connection(f"tcp:127.0.0.1:{port}", source_system=249)
+        if m.wait_heartbeat(timeout=10) is None:
+            raise TimeoutError("no heartbeat on SERIAL2 (truth link)")
+        super().__init__(m, home, cfg, seed, duration_s)
+        self.map = OffsetFilter(window_ms=3_000.0)           # FC time -> ground time on this direct link
+        self.rng_jit = np.random.default_rng(np.random.SeedSequence([int(seed), MOCAP_SEED_TAG, 1]))
+        self.jitter_ms = cfg["jitter_s"] * 1e3
+        rep = cfg["reported_latency_s"]
+        self.reported_ms = self.delay_ms if rep is None else rep * 1e3
+        self._last_rx = -math.inf
+        self._queue: deque = deque()                          # (rx ground ms, MocapSample on the ground clock)
+
+    def start(self) -> None:
+        for mid in (mav.M.MAVLINK_MSG_ID_LOCAL_POSITION_NED, mav.M.MAVLINK_MSG_ID_ATTITUDE,
+                    mav.M.MAVLINK_MSG_ID_SIM_STATE):
+            mav.set_message_rate(self.m, mid, self.TRUTH_HZ)
+        self._drain()
+
+    def _drain(self) -> None:
+        try:
+            while (msg := self.m.recv_msg()) is not None:
+                if msg.get_type() == "LOCAL_POSITION_NED":
+                    self.map.update(msg.time_boot_ms, ground_ms())
+                self._on_msg(self.m, msg)
+        except Exception as e:                                # noqa: BLE001 - reported as a trip
+            self.fault = self.fault or f"truth link: {type(e).__name__}: {e}"
+
+    def fc_ms(self, g_ms: float) -> float:
+        """FC time of a ground time, through the direct link: the reference the analysis uses."""
+        return g_ms - self.map.offset
+
+    def begin(self, t0_ms: float) -> None:
+        self.t0_ms = self.fc_ms(t0_ms)
+
+    def poll(self, t_ms: float) -> list[MocapSample]:
+        self._drain()
+        if self.map.offset is None:
+            return []
+        while self.pending:
+            rel_fc, smp = self.pending.popleft()
+            rx = rel_fc + self.map.offset
+            if self.jitter_ms > 0:
+                rx += self.rng_jit.exponential(self.jitter_ms)
+            rx = self._last_rx = max(rx, self._last_rx)
+            self._queue.append((rx, MocapSample(rx - self.reported_ms, smp.pos, smp.yaw, smp.vel)))
+        out = []
+        while self._queue and self._queue[0][0] <= t_ms:
+            out.append(self._queue.popleft()[1])
+        return out
+
+    def close(self) -> None:
+        self.m.close()

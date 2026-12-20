@@ -1,0 +1,343 @@
+"""Unit checks of the ground loop's parts, no SITL: clocks, telemetry, the echo check, the pipeline on
+synthetic data, the handover checks, the rectangular fence and predicted stops, the emulated link, the
+transmit guard, switching between laws, the scenario checks of the indoor site.
+
+    python sim/tests/test_unit_ground.py
+"""
+from __future__ import annotations
+
+import copy
+import math
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+SIM = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SIM))
+
+import numpy as np  # noqa: E402
+
+from client.clock import WRAP_MS, FcClock, OffsetFilter  # noqa: E402
+from client.controller import Command, PDPositionController, Setpoint, State  # noqa: E402
+from client.law_manager import LawManager  # noqa: E402
+from client.laws import make_law  # noqa: E402
+from client.pipeline import EchoMonitor, GroundPipeline, HandoverWindow, handover_problems  # noqa: E402
+from client.state_source import MocapSample, MocapState  # noqa: E402
+from client.supervisor import SafetyLimits, Supervisor, brake_stop_alt, brake_stop_point  # noqa: E402
+from client.telemetry import FcTelemetry  # noqa: E402
+from runner.link_sim import Channel, msg_id, split_frames  # noqa: E402
+from runner.scenario import load_scenario  # noqa: E402
+
+SITE = SIM / "scenarios" / "indoor"
+OFF = 123_456.0                       # ground - FC [ms] of the synthetic flights
+
+
+def raises(exc, fn, *a, text="", **k):
+    try:
+        fn(*a, **k)
+    except exc as e:
+        assert text in str(e), e
+        return
+    raise AssertionError(f"{exc.__name__} not raised")
+
+
+# ---------------------------------------------------------------- clocks
+def test_offset_filter_takes_the_fastest_packet_and_survives_wrap_and_reboot():
+    rng, f = np.random.default_rng(1), OffsetFilter()
+    for i in range(500):
+        f.update(i * 20.0, i * 20.0 + OFF + 8 + rng.exponential(5))
+    assert 8.0 <= f.offset - OFF < 8.5
+    g = OffsetFilter()
+    for i in range(100):                                   # time_boot_ms is a uint32
+        t = WRAP_MS - 1000 + 20 * i
+        g.update(t % WRAP_MS, t + 50)
+    assert abs(g.offset - 50) < 1e-6 and g.resets == 0
+    f.update(100.0, 20_000.0 + OFF)                        # the FC restarted
+    assert f.resets == 1 and abs(f.offset - (19_900 + OFF)) < 1e-6
+
+
+def test_timesync_beats_one_way_and_ignores_useless_answers():
+    c, rng = FcClock(), np.random.default_rng(2)
+    for i in range(300):
+        t = i * 20.0
+        c.on_stamp(t, t + OFF + 12 + rng.exponential(4))
+    assert c.offset - OFF >= 12 and math.isinf(c.uncertainty_ms)
+    for i in range(50):
+        up, down = 10 + rng.exponential(4), 10 + rng.exponential(4)
+        ts1 = 1000 + i * 100 + OFF
+        assert c.on_timesync(ts1, ts1 + down - OFF, ts1 + down + up)
+    assert abs(c.offset - OFF) <= c.uncertainty_ms < 13
+    assert not c.on_timesync(5000.0, 0.0, 5010.0) and not c.on_timesync(5000.0, 1.0, 4000.0)
+
+
+# ---------------------------------------------------------------- synthetic telemetry
+def feed_att(tel, fc_ms, delay=10.0, yaw=0.1, kind="ATTITUDE", thrust=0.52):
+    if kind == "ATTITUDE":
+        f = dict(time_boot_ms=fc_ms, roll=0.0, pitch=0.0, yaw=yaw, rollspeed=0.0, pitchspeed=0.0, yawspeed=0.0)
+    else:
+        f = dict(time_boot_ms=fc_ms, q=[1.0, 0.0, 0.0, 0.0], thrust=thrust)
+    return tel.feed(kind, f, fc_ms + OFF + delay)
+
+
+def test_telemetry_ignores_old_messages_and_counts_losses():
+    tel = FcTelemetry()
+    assert feed_att(tel, 100) and feed_att(tel, 120)
+    assert not feed_att(tel, 100, delay=80) and tel.att.fc_ms == 120 and tel.stale["ATTITUDE"] == 1
+    assert abs(tel.age_ms(tel.att, 120 + OFF + 30) - 20) < 1e-6        # one-way only: 10 ms too young
+    for s in (250, 251, 254, 255, 0, 3):
+        tel.on_seq((1, 1), s)
+    assert tel.seq_lost == 2 + 2 and tel.seq_seen == 6
+    feed_att(tel, 130_000)
+    tel.feed("ATTITUDE", dict(time_boot_ms=50, roll=0, pitch=0, yaw=0, rollspeed=0, pitchspeed=0, yawspeed=0),
+             130_100 + OFF)
+    assert tel.clock.resets == 1 and tel.att.fc_ms == 50               # after a reboot the old data are gone
+
+
+def test_echo_age_counts_from_the_command_the_fc_repeats():
+    e = EchoMonitor()
+    assert e.check(0.0, None) == 0.0
+    for i in range(50):
+        e.on_sent(i * 20.0, 0.5 + 1e-3 * i)
+    ec = lambda rx, th: SimpleNamespace(rx_ms=rx, thrust=th)           # noqa: E731
+    assert e.check(990.0, ec(985.0, 0.5 + 1e-3 * 47)) == 990 - 940     # command 47, sent at 940
+    assert e.check(1400.0, ec(1399.0, 0.5 + 1e-3 * 47)) == 460         # the FC still repeats it: 460 ms old
+    assert e.check(1500.0, ec(1499.0, 0.123)) == 560                   # a target that was never ours
+
+
+# ---------------------------------------------------------------- pipeline
+class Stream:
+    """100 Hz mocap frames of a body at rest, on the ground clock."""
+    def __init__(self, pos=(0.0, 0.0, -1.0), yaw=0.05, latency=10.0, stop_ms=math.inf):
+        self.pos, self.yaw, self.lat, self.stop, self.n = pos, yaw, latency, stop_ms, 0
+
+    def begin(self, t0_ms):
+        pass
+
+    def poll(self, t_ms):
+        out = []
+        while (t := self.n * 10.0 + OFF) + self.lat <= t_ms:
+            self.n += 1
+            if t < self.stop:
+                out.append(MocapSample(t, self.pos, self.yaw, None))
+        return out
+
+
+def site():
+    sc = load_scenario(SITE / "t1_hover.yaml")
+    return sc, Supervisor(SafetyLimits(**sc["safety"]), (0.0, 0.0))
+
+
+def flight(n=200, stream=None, att_until=math.inf, echo_until=math.inf, law=None, mode="GUIDED", seed=0):
+    """n steps of the pipeline on synthetic data, commands repeated by the FC 40 ms later."""
+    sc, sup = site()
+    tel, rng = FcTelemetry(), np.random.default_rng(seed)
+    st = MocapState(stream or Stream(), sc["state_source"]["mocap"], 0.15)
+    p = GroundPipeline(tel, st, law or PDPositionController(0.52), sup, lambda t: Setpoint((0.0, 0.0, -1.0), 0.05),
+                       delta0=0.05)
+    tel.feed("HEARTBEAT", {"mode": mode, "armed": True}, 100 + OFF)
+    for i in range(6):
+        feed_att(tel, i * 20)
+    p.start(110 + OFF)
+    ticks, sent = [], []
+    for i in range(n):
+        fc = 120 + 20 * i
+        if fc < att_until:
+            feed_att(tel, fc, delay=8 + rng.exponential(2))
+        if len(sent) > 2 and fc < echo_until:
+            feed_att(tel, fc, kind="ATTITUDE_TARGET", thrust=sent[-3])
+        tk = p.tick(130 + OFF + 20 * i)
+        ticks.append(tk)
+        if tk.reason:
+            break
+        p.note_sent(tk)
+        sent.append(tk.thrust)
+    return ticks
+
+
+def test_pipeline_runs_is_repeatable_and_trips_for_the_right_reason():
+    a, b = flight(), flight()
+    assert len(a) == 200 and all(t.reason is None for t in a)
+    assert [t.cmd for t in a] == [t.cmd for t in b]                    # a pure function of its inputs
+    t = flight(stream=Stream(stop_ms=2000 + OFF))[-1]
+    assert "mocap lost" in t.reason and 2.0 < t.t < 2.1
+    t = flight(att_until=2000)[-1]
+    assert "attitude stale" in t.reason and 2.0 < t.t < 2.1
+    t = flight(mode="LOITER")[-1]
+    assert t.reason == "FC left GUIDED (LOITER)" and t.owner_mode == "LOITER"
+
+    class Bad:
+        def step(self, s, sp, dt):
+            return Command(0.0, 0.0, math.nan, 0.5)
+    t = flight(law=Bad())[-1]
+    assert "controller fault" in t.reason and t.cmd is None
+
+
+def test_pipeline_notices_commands_that_do_not_arrive():
+    class Dither(PDPositionController):                                # thrust differs from step to step
+        k = 0
+
+        def step(self, s, sp, dt):
+            self.k += 1
+            c = super().step(s, sp, dt)
+            return Command(c.roll, c.pitch, c.yaw, c.thrust + 1e-3 * (self.k % 97))
+    assert flight(law=Dither(0.52))[-1].reason is None
+    t = flight(law=Dither(0.52), echo_until=2000)[-1]
+    assert "commands not arriving" in t.reason and 2.2 < t.t < 2.5
+
+
+def test_handover_window_and_its_refusals():
+    sc, sup = site()
+    mc = sc["state_source"]["mocap"]
+
+    def window(stream=None, echo=True):
+        tel = FcTelemetry()
+        w = HandoverWindow(tel, MocapState(stream or Stream(), mc, 0.15))
+        for i in range(50):
+            feed_att(tel, i * 20)
+            if echo:
+                feed_att(tel, i * 20, kind="ATTITUDE_TARGET", thrust=0.50 + 0.001 * (i % 2))
+            w.tick(i * 20 + OFF + 12)
+        return w.result()
+    h = window()
+    assert abs(h["delta0_deg"] - math.degrees(0.05)) < 0.01 and abs(h["fc_thrust"]["mean"] - 0.5005) < 1e-4
+    margin = sup.reference_margin(lambda t: Setpoint((0.0, 0.0, -1.0), 0.0), 2.0)
+    ok = dict(expect_deg=2.9, planned_xy=(0.0, 0.0), tol_m=0.3, margin=margin)
+    assert handover_problems(h, mc, sup, **ok) == []
+    has = lambda w, **k: " | ".join(handover_problems(w, mc, sup, **{**ok, **k}))       # noqa: E731
+    assert "heading offset" in has(h, expect_deg=40.0)
+    assert "planned handover point" in has(h, planned_xy=(1.0, 0.0))
+    assert "leaves the fence" in has(h, margin={**margin, "fence_stop_m": -0.1})
+    assert "hover thrust" in has(window(echo=False))
+    assert "too few mocap samples" in has(window(Stream(stop_ms=-1e9)))
+
+
+# ---------------------------------------------------------------- fence
+def test_rect_fence_and_predicted_stops():
+    sc, sup = site()
+    assert sup.lim.inner_rect() == (-2.55, 2.55, -1.55, 1.55)
+    st = lambda x, y, z, v: State(0.0, (x, y, z), v, 0.0, 0.0, 0.0, (0.0, 0.0, 0.0))     # noqa: E731
+    assert sup.check(st(2.5, 1.5, -1.0, (0, 0, 0))) is None
+    assert "fence" in sup.check(st(0, 1.6, -1.0, (0, 0, 0)))
+    assert "fence" in sup.check(st(0, 1.0, -1.0, (0, 0.6, 0)))         # stops outside
+    assert sup.check(st(0, 1.0, -1.0, (0, -0.6, 0))) is None           # flies inwards
+    assert "altitude" in sup.check(st(0, 0, -1.5, (0, 0, -0.4)))       # climbs into the limit
+    assert "tracking error" in sup.check(st(0.9, 0, -1.0, (0, 0, 0)), Setpoint((0.0, 0.0, -1.0), 0.0))
+    x, _ = brake_stop_point((0, 0), (1.0, 0))
+    assert 1.4 < x < 1.8 and abs(brake_stop_alt(1.0, -0.5) - (1.0 - brake_stop_point((0, 0), (0.5, 0))[0])) < 1e-9
+    raises(ValueError, SafetyLimits, fence_type="rect", text="fence_rect_m")
+    raises(ValueError, SafetyLimits, fence_type="rect", fence_rect_m=[-1, 1, -0.3, 0.3], body_radius_m=0.35,
+           text="nothing left")
+
+
+def test_scenarios_of_the_site_fit_and_unfit_ones_are_refused():
+    for f in ("t1_hover", "t2_height", "t3_circle", "t4_figure8"):
+        sc = load_scenario(SITE / f"{f}.yaml")
+        assert sc["loop"]["clock"] == "ground" and sc["state_source"]["type"] == "mocap"
+    big = {**copy.deepcopy(load_scenario(SITE / "t4_figure8.yaml"))}
+    big["task"]["trajectory"]["size_m"] = 2.4
+    raises(AssertionError, load_scenario, big, text="does not fit the fence")
+    late = copy.deepcopy(load_scenario(SITE / "t1_hover.yaml"))
+    late["run"]["speedup"] = 5.0
+    raises(AssertionError, load_scenario, late)
+    assert load_scenario(SIM / "scenarios" / "t4_steps.yaml")["loop"]["clock"] == "fc"      # the old ones as before
+
+
+# ---------------------------------------------------------------- link emulator
+def test_frames_are_cut_and_the_channel_delays_and_drops():
+    v2 = bytes([0xFD, 2, 0, 0, 7, 1, 1, 30, 0, 0, 9, 9, 1, 2])
+    v1 = bytes([0xFE, 1, 8, 1, 1, 0, 5, 3, 4])
+    signed = bytes([0xFD, 1, 1, 0, 7, 1, 1, 82, 0, 0, 9, 3, 4]) + bytes(13)
+    buf = bytearray(v2 + v1 + signed + v2[:6])
+    fr = split_frames(buf)
+    assert [len(f) for f in fr] == [14, 9, 26] and bytes(buf) == v2[:6]
+    assert [msg_id(f) for f in fr] == [30, 0, 82]
+    cfg = {"delay_s": 0.02, "jitter_s": 0.005, "drop_prob": 0.1, "burst_rate_hz": 0.0, "burst_mean_s": 0.1}
+    ch = Channel(cfg, [(5.0, 6.0)], np.random.SeedSequence(3), 10.0, False)
+    assert ch.release(1.0, False, None) == 1.0 and ch.n == 0           # not started: passed on
+    before = [ch.release(0.01 * i, True, None) for i in range(2000)]   # sync window: delayed and dropped too
+    ok = [x for x in before if x is not None]
+    assert 0.07 < 1 - len(ok) / 2000 < 0.13 and all(b >= a for a, b in zip(ok, ok[1:]))
+    assert min(x - 0.01 * i for i, x in enumerate(before) if x is not None) >= 0.02
+    assert all(ch.release(30 + t, True, t) is None for t in (5.0, 5.5, 5.99))
+    assert any(ch.release(40 + t, True, t) is not None for t in (6.0, 6.1, 6.2))
+
+
+# ---------------------------------------------------------------- transmit guard and laws
+def test_tx_guard_lets_through_only_its_level():
+    from pymavlink import mavutil
+
+    from client.fc_link import FcLink, TxBlocked
+    M, out = mavutil.mavlink, []
+    mav = M.MAVLink(SimpleNamespace(write=out.append), srcSystem=250)
+    m = SimpleNamespace(mav=mav, target_system=1, target_component=1, recv_msg=lambda: None, fd=None)
+    link = FcLink(m, FcTelemetry(), "telemetry")
+    link.heartbeat()
+    link.timesync(0)
+    link.request_rates(50)
+    n = len(out)
+    assert n == 7
+    for send in (lambda: mav.set_attitude_target_send(0, 1, 1, 0, [1, 0, 0, 0], 0, 0, 0, 0.5),
+                 lambda: mav.command_long_send(1, 1, M.MAV_CMD_COMPONENT_ARM_DISARM, 0, 1, 0, 0, 0, 0, 0, 0),
+                 lambda: mav.set_mode_send(1, 1, 17),
+                 lambda: mav.param_set_send(1, 1, b"X", 1.0, 9)):
+        raises(TxBlocked, send)
+    link.guard.lower("silent")
+    raises(TxBlocked, link.heartbeat)
+    raises(ValueError, link.guard.lower, "control")
+    assert len(out) == n and sum(link.guard.blocked.values()) == 5     # nothing reached the port
+
+
+def test_law_manager_switches_only_when_allowed_and_blends():
+    class Fixed:
+        def __init__(self, th):
+            self.th, self.resets = th, 0
+
+        def reset(self):
+            self.resets += 1
+
+        def step(self, s, sp, dt):
+            return Command(0.0, 0.0, 0.0, self.th)
+    a, b = Fixed(0.4), Fixed(0.6)
+    mg = LawManager({"a": a, "b": b}, "a", shadow=("b",), blend_s=0.1)
+    assert mg.step(None, None, 0.02).thrust == 0.4 and mg.shadow_out["b"].thrust == 0.6
+    assert mg.select("b") == (False, "switching is locked") and mg.active == "a"
+    mg.allow_switch = True
+    assert mg.select("b")[0] and b.resets == 1
+    th = [mg.step(None, None, 0.02).thrust for _ in range(8)]
+    assert 0.4 <= th[0] < 0.6 and th == sorted(th) and th[-1] == 0.6 and mg.switches == [("a", "b")]
+
+
+def test_a_law_gets_the_mass_only_if_it_asks():
+    class Asks(PDPositionController):
+        WANTS = ("mass_kg",)
+
+        def __init__(self, hover_thrust, *a, mass_kg=None, **k):
+            super().__init__(hover_thrust, *a, **k)
+            self.mass = mass_kg
+
+    class AsksTooMuch(PDPositionController):
+        WANTS = ("derate",)
+    mod = sys.modules[__name__]
+    mod.Asks, mod.AsksTooMuch = Asks, AsksTooMuch
+    law, info = make_law({"law": f"{__name__}:Asks"}, 0.5, 1.31)
+    assert law.mass == 1.31 and info["wants"] == ["mass_kg"] and info["args"] == {"mass_kg": 1.31}
+    raises(ValueError, make_law, {"law": f"{__name__}:Asks"}, 0.5, text="weighed mass")
+    raises(ValueError, make_law, {"law": f"{__name__}:AsksTooMuch"}, 0.5, 1.3, text="asks for")
+    _, info = make_law({"law": "pd"}, 0.5, 1.31)
+    assert info["args"] == {} and info["wants"] == []
+
+
+if __name__ == "__main__":
+    tests = [(k, f) for k, f in sorted(globals().items()) if k.startswith("test_") and callable(f)]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"ok  {name}")
+        except Exception as e:                                         # noqa: BLE001
+            import traceback
+            failed += 1
+            print(f"FAIL {name}: {e!r}")
+            traceback.print_exc()
+    print(f"{len(tests) - failed} passed" + (f", {failed} failed" if failed else ""))
+    sys.exit(bool(failed))

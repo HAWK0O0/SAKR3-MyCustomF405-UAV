@@ -34,6 +34,11 @@ on a stream fault, too few samples, a newest sample older than the mocap timeout
 or a delta0 far from the expected value, and hands over at the mocap position. Truth for the tracking
 metrics is then in the mocap frame (t_*), the EKF's error is judged in its own frame (te_*).
 
+Loop clock (scenario loop.clock): fc is the event-driven loop described above. ground hands the part
+between takeoff and landing to runner/ground_run.py (steps on the ground clock, emulated link, the checks
+of the indoor site); everything before and after it, the files and the verdicts are the same. Such a run
+also writes telemetry.jsonl.gz (every telemetry message as received) and link.csv (emulated link).
+
 Usage (WSL, venv active):  python sim/runner/run.py scenarios/t4_steps.yaml [--instance N] [--speedup X] [--seed S]
 """
 from __future__ import annotations
@@ -65,6 +70,7 @@ from client.supervisor import SafetyLimits, Supervisor  # noqa: E402
 from client.trajectory import Trajectory, trajectory_schedule  # noqa: E402
 from runner import manifest as mf  # noqa: E402
 from runner.disturbance import GustProfile, gust_hook, push_params  # noqa: E402
+from runner.ground_run import GroundFlight, HandoverRefused  # noqa: E402
 from runner.mocap_sim import SitlMocapStream  # noqa: E402
 from runner.pilot import Pilot  # noqa: E402
 from runner.scenario import load_scenario, scenario_hash  # noqa: E402
@@ -148,11 +154,6 @@ def mocap_handover(m, state: MocapState, mc: dict, expect_deg: float | None, tim
     return info, rd, why
 
 
-class HandoverRefused(RuntimeError):
-    """The mocap handover check said no: outcome "error" with the reason as it is, never retried (the same
-    seed would refuse again)."""
-
-
 def _num(v):
     return None if v is None or (isinstance(v, float) and not math.isfinite(v)) else v
 
@@ -200,23 +201,36 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
     after, applied, gust_applied = [], [], []
     hover = hover_fc = fc_out = law_info = error = takeover = None
     origin = yaw0 = None
+    gf = GroundFlight(sc, sitl, seed, rd, log) if sc["loop"]["clock"] == "ground" else None
     try:
         sitl.start()
-        m = mav.connect(sitl.connection)
+        m = mav.connect(gf.open() if gf else sitl.connection)
         tx = mav.TxLog(m)
         require_outer_loop_params(m)
-        if mocap:                                      # from now on, so it is warm by handover
+        if mocap and gf is None:                       # from now on, so it is warm by handover
             mstream = SitlMocapStream(m, sitl.home, mc, seed, task["duration_s"])
             mstate = MocapState(mstream, mc, sc["safety"]["mocap_timeout_s"])
             mstream.start()
         lpn, yaw0 = fly_to_hover(m, task["alt_m"], log, task["settle_s"], ekf_origin=ekf_origin)
         hover_fc = mav.get_param(m, "MOT_THST_HOVER")
-        fc_out = mav.fc_thrust(m)                      # measured in every run, so all runs hand over alike
-        hover = hover_prior(sc["controller"]["hover_thrust"], hover_fc, fc_out["mean"])
-        law, law_info = make_law(sc["controller"], hover)
-        origin = (lpn.x, lpn.y, lpn.z)
-        yaw_ctl = yaw0
-        if mocap:                                      # law in mocap axes; origin and fence in the mocap frame
+        if gf:                                         # measured in the handover window instead
+            def build(thrust):
+                nonlocal fc_out, hover, law_info
+                fc_out = {**thrust, "seconds": mc["align_window_s"]}
+                hover = hover_prior(sc["controller"]["hover_thrust"], hover_fc, fc_out["mean"])
+                law, law_info = make_law(sc["controller"], hover, sc["vehicle"]["mass_kg"])
+                return law
+            ho = gf.handover(m, lambda o, y: setpoint_fn(task, o, y), build)
+            mstream, mstate = gf.stream, gf.mstate
+            origin, yaw_ctl, yaw0, origin_ekf = ho["origin"], ho["yaw_ctl"], ho["yaw_fc"], ho["origin_ekf"]
+            heading = {k: gf.h[k] for k in ("delta0_deg", "sd_deg", "n", "yaw_fc")}
+        else:
+            fc_out = mav.fc_thrust(m)                  # measured in every run, so all runs hand over alike
+            hover = hover_prior(sc["controller"]["hover_thrust"], hover_fc, fc_out["mean"])
+            law, law_info = make_law(sc["controller"], hover, sc["vehicle"]["mass_kg"])
+            origin = (lpn.x, lpn.y, lpn.z)
+            yaw_ctl = yaw0
+        if mocap and gf is None:                                      # law in mocap axes; origin and fence in the mocap frame
             # SITL knows the bearing of the mocap +X axis: it is the emulated frame's rotation
             expect = mc["offset_expect_deg"] if mc["offset_expect_deg"] is not None else mc["frame_yaw_deg"]
             heading, rd0, refused = mocap_handover(m, mstate, mc, expect, sc["safety"]["mocap_timeout_s"],
@@ -228,7 +242,6 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
             delta0 = math.radians(heading["delta0_deg"])
             yaw_offset = delta0 if mc["align_heading"] else 0.0
             yaw_ctl = wrap_pi(yaw0 - yaw_offset)
-        sup = Supervisor(SafetyLimits(**sc["safety"]), origin[:2])
         events = _event_hook(m, task["events"], applied, log, yaw0, sc["vehicle"]["derate"])
         if gust_prof is not None:
             gusts = gust_hook(gust_prof, lambda k, v: mav.set_param_nowait(m, k, v), gust_applied)
@@ -242,16 +255,26 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
             if pilot:
                 pilot.poll(t)
 
-        loop = OuterLoop(m, law, sup, setpoint_fn(task, origin, yaw_ctl), step_hook=hook,
-                         time_scale=speedup, log=log, state=mstate, yaw_offset=yaw_offset, delta0=delta0)
-        if setup_speedup != speedup:                   # SITL applies SIM_SPEEDUP on the next frame
-            mav.set_param(m, "SIM_SPEEDUP", speedup)
-        log(f"handover at alt {-lpn.z:.2f} m, hover thrust {hover:.4f}; outer loop {task['duration_s']} s "
+        if gf is None:
+            sup = Supervisor(SafetyLimits(**sc["safety"]), origin[:2])
+            loop = OuterLoop(m, law, sup, setpoint_fn(task, origin, yaw_ctl), step_hook=hook,
+                             time_scale=speedup, log=log, state=mstate, yaw_offset=yaw_offset, delta0=delta0)
+            if setup_speedup != speedup:               # SITL applies SIM_SPEEDUP on the next frame
+                mav.set_param(m, "SIM_SPEEDUP", speedup)
+        log(f"handover at alt {-origin[2]:.2f} m, hover thrust {hover:.4f}; outer loop {task['duration_s']} s "
             f"at x{speedup:g}")
-        res = loop.run(task["duration_s"])
+        if gf:
+            res = gf.fly(hook, task["duration_s"])
+            loop = gf.loop
+        else:
+            res = loop.run(task["duration_s"])
         watch = pilot.poll if pilot else None          # the pilot keeps acting after the loop has stopped
         fc_mode, takeover_wall = res.fc_mode, res.takeover_wall
-        if res.trip and loop.fallback_mode:            # the loop commanded its fallback (BRAKE): hold
+        if res.trip and gf:
+            hold, fc_mode = gf.after(watch)
+            after += hold
+            takeover_wall = (res.takeover_wall or time.monotonic()) if fc_mode else None
+        elif res.trip and loop.fallback_mode:          # the loop commanded its fallback (BRAKE): hold
             hold = monitor(m, 4.0, res.t0_ms, time_scale=speedup, hook=watch)
             after += hold
             fc_mode = fc_took_over(hold, loop.fallback_mode)    # ... unless someone else took over meanwhile
@@ -259,7 +282,8 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
         if fc_mode:
             # The FC (pilot / GCS / failsafe) owns the vehicle: watch only. No LAND, no parameter, nothing.
             log(f"FC is in {fc_mode}, not commanded by this client: sending nothing, watching until disarmed")
-            after += monitor(m, 60.0, res.t0_ms, stop=lambda r: not r["armed"], time_scale=speedup, hook=watch)
+            after += (gf.watch_until_disarmed(watch) if gf else
+                      monitor(m, 60.0, res.t0_ms, stop=lambda r: not r["armed"], time_scale=speedup, hook=watch))
             takeover = {"mode": fc_mode, "detected_t": res.trip_t if res.fc_owned else None,
                         "tx_after": tx.counts(since=takeover_wall)}
         else:
@@ -277,7 +301,9 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
     finally:
         if pilot is not None:
             pilot.close()
-        if mstream is not None:
+        if gf is not None:
+            gf.close()
+        elif mstream is not None:
             mstream.close()
         if m is not None:
             m.close()
@@ -295,6 +321,9 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
         pd.DataFrame(mstream.table()).to_csv(rd / "mocap.csv.gz", index=False)
         state_source.update({"frame": mstream.frame(), "heading": heading, "stats": mstream.stats(),
                              "taken": mstate.taken if mstate else None, "files": ["mocap.csv.gz"]})
+    ground = None
+    if gf is not None:
+        ground = {**gf.records(), "files": [f for f in (gf.save_messages(),) if f]}
     manifest = {
         "run_id": run_id, "batch": batch, "instance": instance, "started_utc": started, "wall_s": wall,
         "seed": seed, "speedup": speedup, "setup_speedup": setup_speedup, "scenario_sha256": scenario_hash(sc),
@@ -307,7 +336,7 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
         "handover": {"origin_ned": origin, "yaw": yaw0, "hover_thrust": hover, "mot_thst_hover_fc": hover_fc,
                      "fc_thrust": fc_out,
                      "ekf_origin_set": ekf_origin, "yaw_ctl": yaw_ctl, "origin_ekf_ned": origin_ekf},
-        "state_source": state_source,
+        "state_source": state_source, "ground_loop": ground,
         "loop": None if res is None else {"t0_ms": res.t0_ms, "trip": res.trip, "trip_t": res.trip_t,
                                           "fault": res.fault, "end_reason": res.end_reason,
                                           "wall_s": res.wall_s, "fc_s": res.fc_s,

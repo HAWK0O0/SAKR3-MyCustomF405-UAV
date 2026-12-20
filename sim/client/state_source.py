@@ -182,6 +182,10 @@ class MocapState:
         self.vel = (0.0, 0.0, 0.0)
         self.fault: str | None = None
         self.taken = 0
+        # a sample further than this from where the vehicle can be (another rigid body, swapped markers, a
+        # ghost solution) is not used; if they keep coming the state goes stale and the mocap timeout trips
+        self.max_jump_m = cfg.get("max_jump_m")
+        self.rejected = 0
 
     def begin(self, t0_ms: int) -> None:
         try:
@@ -189,10 +193,13 @@ class MocapState:
         except Exception as e:                      # noqa: BLE001 - reported as a trip, not raised
             self.fault = self.fault or f"begin: {e!r}"
 
-    def _take(self, smp: MocapSample) -> None:
+    def _take(self, smp: MocapSample) -> bool:
         vals = (*smp.pos, smp.yaw) + (tuple(smp.vel) if self.sdk_vel and smp.vel is not None else ())
         if not all(math.isfinite(v) for v in vals):
             raise ValueError(f"non-finite sample at {smp.t_ms:.0f} ms")
+        if self._jumped(smp):
+            self.rejected += 1
+            return False
         if self.sdk_vel:
             if smp.vel is None:
                 raise ValueError("velocity: sdk, but the stream gives no velocity")
@@ -203,6 +210,16 @@ class MocapState:
             self.vel = v
         self.last = smp
         self.taken += 1
+        return True
+
+    def _jumped(self, smp: MocapSample) -> bool:
+        """Distance from the last sample carried forward with its velocity, against max_jump_m plus what
+        an acceleration of 1 g could add over the gap."""
+        if self.max_jump_m is None or self.last is None:
+            return False
+        dt = (smp.t_ms - self.last.t_ms) / 1e3
+        pred = [p + v * dt for p, v in zip(self.last.pos, self.vel)]
+        return math.dist(pred, smp.pos) > self.max_jump_m + 0.5 * 9.81 * dt * dt
 
     def step(self, t_ms: float) -> Reading:
         n = 0
@@ -210,8 +227,7 @@ class MocapState:
             try:
                 for smp in self.stream.poll(t_ms):
                     if self.last is None or smp.t_ms > self.last.t_ms:
-                        self._take(smp)
-                        n += 1
+                        n += bool(self._take(smp))
             except Exception as e:                  # noqa: BLE001
                 self.fault = f"{e!r}"
             sf = getattr(self.stream, "fault", None)
