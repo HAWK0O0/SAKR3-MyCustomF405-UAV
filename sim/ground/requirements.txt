@@ -1,0 +1,5 @@
+# python >= 3.10
+numpy
+pyyaml
+pymavlink        # telemetry of the flight controller; not needed for replay and for `sim` without --serve
+pyserial         # only for a flight controller on a serial port or USB

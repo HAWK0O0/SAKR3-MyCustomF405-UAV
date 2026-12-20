@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ground view</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--
+  The page of ground/view.py: a session while it runs, or a recorded one. Messages (server-sent events):
+    hello  settings, fence, limits      s   one sample, 25 per second
+    st     numbers of the links, warnings, 5 per second      ev  an event
+  Drawn frame: x forward, left, up [m] = the outer loop's (x, -y, -z). Nothing is loaded from the internet.
+-->
+<style>
+:root {
+  color-scheme: light;
+  --surface-0: #f4f3f0; --surface-1: #fcfcfb; --line: #e4e3df; --line-2: #cfcdc6;
+  --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #7a7872;
+  --vehicle: #2a78d6; --ref: #52514e; --s1: #eb6834; --s2: #1baf7a; --s3: #eda100; --s4: #6a4ce2;   /* series */
+  --good: #0ca30c; --critical: #d03b3b;                                              /* status, always with a text */
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 13px/1.4 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--surface-0); color: var(--text-primary); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 14px; background: var(--surface-1); border-bottom: 1px solid var(--line); }
+header b { font-size: 14px; }
+header .sub { color: var(--text-secondary); }
+.lang { margin-left: auto; display: flex; }
+button, input { font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--line-2); border-radius: 6px; padding: 3px 9px; white-space: nowrap; }
+button { cursor: pointer; } button:disabled { color: var(--text-muted); cursor: default; background: var(--surface-0); }
+button.on { background: var(--text-primary); color: var(--surface-1); border-color: var(--text-primary); }
+.lang button { border-radius: 0; } .lang button:first-child { border-radius: 6px 0 0 6px; } .lang button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+#layout { display: grid; grid-template-columns: minmax(0, 1fr) 370px; gap: 10px; padding: 10px 14px 14px; align-items: start; }
+.panel { background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px; }
+#left { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+#view { position: relative; overflow: hidden; height: 50vh; min-height: 320px; }
+#c3d { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+#labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.l3 { position: absolute; left: 0; top: 0; font-size: 11px; white-space: nowrap; color: var(--text-secondary); text-shadow: 0 0 3px var(--surface-1), 0 0 3px var(--surface-1); }
+#views { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; } #views button { padding: 2px 7px; font-size: 12px; }
+#legend3 { position: absolute; left: 10px; bottom: 8px; font-size: 12px; color: var(--text-secondary); background: rgba(252,252,251,.88); padding: 3px 6px; border-radius: 6px; display: flex; gap: 12px; }
+.sw { display: inline-block; width: 18px; height: 0; border-top: 2.5px solid; vertical-align: middle; margin-right: 4px; } .sw.dash { border-top-style: dashed; }
+#nogl { position: absolute; inset: 0; padding: 60px 40px; color: var(--text-secondary); }
+#time { display: flex; align-items: center; gap: 10px; padding: 7px 12px; } #slider { flex: 1; min-width: 80px; padding: 0; }
+#tlabel { font: 12px ui-monospace, Consolas, monospace; color: var(--text-secondary); min-width: 120px; text-align: right; }
+#plots { padding: 6px 8px; } .plot { position: relative; height: 84px; } .plot canvas { width: 100%; height: 100%; display: block; }
+#tip { position: fixed; display: none; pointer-events: none; background: var(--surface-1); border: 1px solid var(--line-2); border-radius: 6px; padding: 5px 8px; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre; z-index: 5; }
+#side { padding: 12px 14px; }
+#side h3 { font-size: 12px; margin: 14px 0 4px; color: var(--text-secondary); }
+#head { border: 1px solid var(--line-2); border-left: 4px solid var(--good); border-radius: 6px; padding: 8px 10px; } #head.bad { border-left-color: var(--critical); }
+#head .t { font-weight: 600; font-size: 14px; } #head .d { color: var(--text-secondary); margin-top: 3px; }
+.warn { margin-top: 6px; padding-left: 18px; position: relative; } .warn::before { content: "!"; position: absolute; left: 4px; font-weight: 700; color: var(--critical); }
+table { border-collapse: collapse; width: 100%; font-size: 12px; }
+td, th { padding: 2px 4px; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 400; }
+th { color: var(--text-muted); } td:first-child, th:first-child { text-align: left; white-space: normal; } td.over { font-weight: 700; } td button { padding: 0 6px; font-size: 11px; }
+.ctl { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; } #mark { flex: 1; min-width: 90px; }
+#events { max-height: 220px; overflow: auto; font-size: 12px; } #events div { border-bottom: 1px solid var(--line); padding: 2px 0; overflow-wrap: anywhere; } #events b { font-weight: 400; color: var(--text-muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
+.note { color: var(--text-secondary); font-size: 12px; margin-top: 6px; }
+@media (max-width: 900px) { #layout { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<header><b id="title"></b><span class="sub" id="sub"></span>
+  <div class="lang"><button data-lang="en">English</button><button data-lang="zh">中文</button></div></header>
+<div id="layout">
+  <div id="left">
+    <div id="view" class="panel"><canvas id="c3d"></canvas><div id="labels"></div><div id="nogl" hidden></div>
+      <div id="views"></div><div id="legend3"></div></div>
+    <div id="time" class="panel"><button id="play"></button><button id="speed">1x</button><input id="slider" type="range" min="0" max="1000" value="1000"><span id="tlabel"></span></div>
+    <div id="plots" class="panel"></div>
+  </div>
+  <div id="side" class="panel">
+    <div id="head"></div>
+    <div id="controls"></div>
+    <h3 data-t="vehicle"></h3><table id="tveh"></table>
+    <h3 data-t="streams"></h3><table id="tstr"></table>
+    <div id="lawbox"><h3 data-t="laws"></h3><table id="tlaw"></table></div>
+    <h3 data-t="events"></h3><div id="events"></div>
+  </div>
+</div>
+<div id="tip"></div>
+<script src="three.min.js"></script>
+<script>
+"use strict";
+const T = {en: {
+  title: "Ground view", live: "live", recorded: "recorded session", connecting: "waiting for the program", lost_prog: "the program has stopped",
+  tx_silent: "Nothing is sent: this program only listens.", tx_telemetry: "Only requests for data are sent. Commands of the laws never leave this computer.",
+  ph_record: "Recording", ph_wait: "Recording, no law engaged", ph_align: "Measuring heading offset and hover thrust", ph_hold: "Laws computing, reference holds", ph_run: "Laws computing, reference moves",
+  nowarn: "no warnings", warns: n => n === 1 ? "1 warning" : `${n} warnings`, ready: "A handover would be accepted now.", notready: "A handover would be refused now:",
+  vehicle: "Vehicle", streams: "Data streams", laws: "Commands computed (not sent)", events: "Events",
+  mode: "Flight mode", armed: "Motors", on: "armed", off: "disarmed", battery: "Battery", pos: "Position x / y / height", err: "Distance to the reference", hdg: "Heading offset FC - mocap", current: "Current",
+  stream: "Stream", age: "Age ms", rate: "Per s", lost: "Lost", s_att: "FC attitude", s_ekf: "FC position estimate", s_hb: "FC heartbeat", s_mc: "Mocap", rtt: "Round trip 50 / 95 %", unc: "Clock offset known to", late: "Latest step late by",
+  law: "Law", roll: "Roll °", pitch: "Pitch °", thrust: "Thrust", active: "active", use: "use", engage: "Engage laws", go: "Start task", stop: "Stop", mark: "Note for the log", add: "Add",
+  v3d: "3D", top: "Top", side: "Side", front: "Front", path: "vehicle", ref: "reference", net: "net", inner: "inner fence", fwd: "x forward", right: "y right", reset: "Drag to turn, wheel to zoom",
+  play: "Play", pause: "Pause", golive: "Live", p_x: "x, forward [m]", p_y: "y, right [m]", p_z: "Height [m]", p_e: "Distance to the reference [m]", p_age: "Age of the newest data [ms]", p_th: "Thrust command, 0 to 1", p_tilt: "Tilt command [°]",
+  attitude: "FC attitude", mocap: "mocap", nogl: "No WebGL in this browser: the 3D view is off, everything else works.", limit: "limit",
+  reject: {bad_packet: "unreadable", other_body: "another body", duplicate: "repeated", out_of_order: "late", untracked: "lost body", nan: "NaN", zero: "all zero", bad_quat: "bad quaternion", frozen: "frozen", out_of_range: "out of range"}, refused: "Mocap frames not used, last 5 s:",
+  ev: {session: "session", command: "request", phase: "phase", handover: "engaged", mode: "flight mode", armed: "motors", fc_text: "FC", limit: "limit check", warn: "warning", ok: "cleared", link: "link", clock: "clock", mocap: "mocap", refused: "refused"},
+}, zh: {
+  title: "地面程序", live: "实时", recorded: "回放", connecting: "等待程序", lost_prog: "程序已停止",
+  tx_silent: "不发送任何数据，只接收。", tx_telemetry: "只发送数据请求。控制律算出的指令不会离开这台电脑。",
+  ph_record: "正在记录", ph_wait: "正在记录，控制律未接入", ph_align: "正在测量航向偏差和悬停推力", ph_hold: "控制律在算，参考点不动", ph_run: "控制律在算，参考点在动",
+  nowarn: "没有警告", warns: n => `${n} 条警告`, ready: "此刻可以接管。", notready: "此刻不允许接管：",
+  vehicle: "飞机", streams: "数据流", laws: "算出的指令（不发送）", events: "事件",
+  mode: "飞行模式", armed: "电机", on: "已解锁", off: "未解锁", battery: "电池", pos: "位置 x / y / 高度", err: "离参考点", hdg: "航向偏差（飞控减动捕）", current: "电流",
+  stream: "数据", age: "时延 ms", rate: "每秒", lost: "丢失", s_att: "飞控姿态", s_ekf: "飞控位置估计", s_hb: "飞控心跳", s_mc: "动捕", rtt: "往返时间 50 / 95 %", unc: "时钟偏差的不确定度", late: "最近一步晚了",
+  law: "控制律", roll: "滚转 °", pitch: "俯仰 °", thrust: "推力", active: "当前", use: "选用", engage: "接入控制律", go: "开始任务", stop: "停止", mark: "写入日志的备注", add: "添加",
+  v3d: "三维", top: "俯视", side: "侧视", front: "正视", path: "飞机", ref: "参考", net: "防护网", inner: "内围栏", fwd: "x 向前", right: "y 向右", reset: "拖动旋转，滚轮缩放",
+  play: "播放", pause: "暂停", golive: "回到实时", p_x: "x，向前 [m]", p_y: "y，向右 [m]", p_z: "高度 [m]", p_e: "离参考点的距离 [m]", p_age: "最新数据的时延 [ms]", p_th: "推力指令，0 到 1", p_tilt: "倾角指令 [°]",
+  attitude: "飞控姿态", mocap: "动捕", nogl: "浏览器不支持 WebGL：没有三维视图，其余功能正常。", limit: "上限",
+  reject: {bad_packet: "无法解析", other_body: "别的刚体", duplicate: "重复", out_of_order: "迟到", untracked: "刚体丢失", nan: "非数值", zero: "全零", bad_quat: "四元数无效", frozen: "位姿不变", out_of_range: "位置过远"}, refused: "未使用的动捕帧（最近 5 s）：",
+  ev: {session: "会话", command: "请求", phase: "阶段", handover: "已接入", mode: "飞行模式", armed: "电机", fc_text: "飞控", limit: "限制检查", warn: "警告", ok: "解除", link: "链路", clock: "时钟", mocap: "动捕", refused: "未执行"},
+}};
+const $ = s => document.querySelector(s), C = k => getComputedStyle(document.documentElement).getPropertyValue("--" + k).trim();
+let lang = "en"; try { lang = localStorage.getItem("ground-lang") || "en"; } catch (e) { /* private window */ }
+const tx = k => T[lang][k] ?? k, esc = s => String(s).replace(/[&<>]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
+const num = (v, n = 0, u = "") => v == null ? "—" : v.toFixed(n) + u, deg = v => v == null ? null : v * 180 / Math.PI;
+const MAX = 45000, SPEEDS = [1, 2, 5, 10];
+const S = {hello: null, H: [], st: [], ev: [], plan: null, follow: true, playing: false, speed: 1, t: 0, dirty: true, up: false};
+const tail = a => a[a.length - 1], rel = ms => S.hello ? (ms - S.hello.t0) / 1e3 : 0;
+function find(a, ms) { let lo = 0, hi = a.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (a[m].ms <= ms) lo = m; else hi = m - 1; } return lo; }
+const cur = () => S.H.length ? (S.follow ? tail(S.H) : S.H[find(S.H, S.t)]) : null;
+const curSt = () => { if (!S.st.length) return null; return S.follow ? tail(S.st) : S.st[find(S.st, S.t)]; };
+const err = s => s && s.sp[0] != null && s.p[0] != null ? Math.hypot(s.p[0] - s.sp[0], s.p[1] - s.sp[1], s.p[2] - s.sp[2]) : null;
+const lawColor = n => C("s" + (1 + S.hello.laws.indexOf(n) % 4));
+const cmdOf = (s, n) => s.law === n ? s.c : s.sh && s.sh[n] || null;
+const tilt = c => c && c[0] != null ? deg(Math.acos(Math.cos(c[0]) * Math.cos(c[1]))) : null;
+
+// ------------------------------------------------------------------ 3D
+const G = {w: 1, h: 1, cam: {az: 215, el: 26, dist: 8, t: [0, 0, 0.8]}}, K = 6, V = (x, y, z) => new THREE.Vector3(x, -y, -z);   // loop frame -> drawn
+const GL = (() => {
+  try {
+    if (!window.THREE) throw new Error("three.min.js not loaded");
+    THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+    const R = new THREE.WebGLRenderer({canvas: $("#c3d"), antialias: true}); R.setPixelRatio(window.devicePixelRatio || 1);
+    R.shadowMap.enabled = true; R.setClearColor(0xeef0f1);
+    return {R, scene: new THREE.Scene(), cam: new THREE.PerspectiveCamera(45, 1, 0.05, 200)};
+  } catch (e) { console.warn(e); $("#c3d").style.display = "none"; $("#nogl").hidden = false; return null; }
+})();
+function buildVehicle() {            // SAKR3 in body axes forward, right, down [m], as in analysis/replay_viewer.html
+  const root = new THREE.Group(), std = (c, o) => new THREE.MeshStandardMaterial(Object.assign({color: c, roughness: 0.5, metalness: 0.15}, o));
+  const body = std(0x33363b), dark = std(0x17191c), acc = std(C("vehicle")), disc = c => new THREE.MeshBasicMaterial({color: c, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false});
+  const add = (g, m, x, y, z) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); o.castShadow = true; root.add(o); return o; };
+  add(new THREE.BoxGeometry(0.19, 0.075, 0.04), body, 0, 0, -0.01); add(new THREE.BoxGeometry(0.115, 0.042, 0.032), acc, -0.012, 0, -0.045);
+  add(new THREE.ConeGeometry(0.025, 0.07, 20), acc, 0.125, 0, -0.008).rotation.z = -Math.PI / 2;
+  for (const a of [45, 135, 225, 315].map(v => v * Math.PI / 180)) {
+    const x = 0.225 * Math.cos(a), y = 0.225 * Math.sin(a), front = x > 0;
+    add(new THREE.BoxGeometry(0.225, 0.024, 0.012), body, x / 2, y / 2, -0.008).rotation.z = a;
+    add(new THREE.CylinderGeometry(0.019, 0.019, 0.03, 16), dark, x, y, -0.024).rotation.x = Math.PI / 2;
+    add(new THREE.CircleGeometry(0.127, 40), disc(front ? C("vehicle") : "#7a7872"), x, y, -0.045).castShadow = false;
+  }
+  return root;
+}
+function tube(cap, r) {              // a path that grows: one ring of K points per sample
+  const geo = new THREE.BufferGeometry(), pos = new THREE.BufferAttribute(new Float32Array(cap * K * 3), 3), ind = new THREE.BufferAttribute(new Uint32Array(cap * K * 6), 1);
+  pos.setUsage(THREE.DynamicDrawUsage); ind.setUsage(THREE.DynamicDrawUsage); geo.setAttribute("position", pos); geo.setIndex(ind); geo.setDrawRange(0, 0);
+  const pts = [], ms = [];
+  return {geo, ms, get n() { return pts.length; }, clear() { pts.length = ms.length = 0; geo.setDrawRange(0, 0); }, add(p, t) {
+    const n = pts.length, q = n ? pts[n - 1] : null; if (n >= cap || q && p.distanceTo(q) < 0.004) return;
+    const T = q ? p.clone().sub(q).normalize() : new THREE.Vector3(1, 0, 0), A = Math.abs(T.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+    const N = T.clone().cross(A).normalize(), B = T.clone().cross(N), gap = q && p.distanceTo(q) > 0.5;
+    for (let j = 0; j < K; j++) { const a = j / K * 2 * Math.PI, v = p.clone().addScaledVector(N, r * Math.cos(a)).addScaledVector(B, r * Math.sin(a)); pos.setXYZ(n * K + j, v.x, v.y, v.z); }
+    if (q && !gap) for (let j = 0; j < K; j++) { const a = (n - 1) * K + j, b = (n - 1) * K + (j + 1) % K; ind.array.set([a, b, a + K, b, b + K, a + K], a * 6); }
+    pts.push(p); ms.push(t); pos.needsUpdate = ind.needsUpdate = true;
+  }, upTo(t) { let i = ms.length; if (t != null) { i = 0; let hi = ms.length; while (i < hi) { const m = (i + hi) >> 1; if (ms[m] <= t) i = m + 1; else hi = m; } } geo.setDrawRange(0, Math.max(0, i - 1) * K * 6); }};
+}
+function line(points, color, dash) {
+  const g = new THREE.BufferGeometry().setFromPoints(points), m = dash ? new THREE.LineDashedMaterial({color, dashSize: 0.1, gapSize: 0.07}) : new THREE.LineBasicMaterial({color});
+  const l = new THREE.LineSegments(g, m); l.computeLineDistances(); return l;
+}
+function frameBox(r, lo, hi) {       // edges of a box over the rectangle [x0, x1, y0, y1], heights lo ... hi
+  const [a, b, c, d] = r, q = [[a, c], [b, c], [b, d], [a, d]], out = [];
+  q.forEach((p, i) => { const n = q[(i + 1) % 4]; for (const h of [lo, hi]) out.push(V(...p, -h), V(...n, -h)); out.push(V(...p, -lo), V(...p, -hi)); });
+  return out;
+}
+function initScene() {
+  const s = GL.scene, sun = new THREE.DirectionalLight(0xffffff, 2.0);
+  s.add(new THREE.HemisphereLight(0xffffff, 0x9aa4b0, 1.2)); sun.position.set(-2, 3, 10); sun.castShadow = true;
+  Object.assign(sun.shadow.camera, {left: -6, right: 6, top: 6, bottom: -6}); sun.shadow.mapSize.set(2048, 2048); s.add(sun);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshLambertMaterial({color: 0xf6f5f2})); floor.receiveShadow = true; floor.position.z = -0.002; s.add(floor);
+  const grid = new THREE.GridHelper(40, 40, 0xcfcdc6, 0xe0deda); grid.rotation.x = Math.PI / 2; s.add(grid);
+  G.veh = buildVehicle(); G.veh.visible = false; s.add(G.veh);
+  G.trail = tube(30000, 0.009); const m = new THREE.Mesh(G.trail.geo, new THREE.MeshBasicMaterial({color: C("vehicle"), side: THREE.DoubleSide})); m.frustumCulled = false; s.add(m);
+  G.drop = line([V(0, 0, 0), V(0, 0, 0)], "#8a8882", true); G.drop.frustumCulled = false; s.add(G.drop);
+  G.ball = new THREE.Mesh(new THREE.SphereGeometry(0.035, 20, 14), new THREE.MeshBasicMaterial({color: C("ref")})); G.ball.visible = false; s.add(G.ball);
+}
+function buildSite() {
+  if (!GL) return; if (G.site) GL.scene.remove(G.site);
+  const h = S.hello, g = G.site = new THREE.Group(); G.marks = [];
+  if (h.fence) {
+    const top = Math.max(2, h.alt[1] + 0.2);
+    g.add(line(frameBox(h.fence, 0, top), "#8a8882")); g.add(line(frameBox(h.inner, h.alt[0], h.alt[1]), "#d03b3b", true));
+    G.marks.push(["net", V(h.fence[0], h.fence[2], -top)], ["inner", V(h.inner[1], h.inner[2], -h.alt[1])]);
+    G.cam.dist = 1.35 * Math.max(h.fence[1] - h.fence[0], h.fence[3] - h.fence[2], 3);
+  }
+  g.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), V(0, 0, -0.01), 0.8, 0x52514e, 0.14, 0.08), new THREE.ArrowHelper(new THREE.Vector3(0, -1, 0), V(0, 0, -0.01), 0.5, 0x52514e, 0.14, 0.08));
+  G.marks.push(["fwd", V(0.85, 0, -0.01)], ["right", V(0, 0.55, -0.01)]);
+  GL.scene.add(g);
+}
+function drawPlan() {
+  if (!GL) return; if (G.plan) { GL.scene.remove(G.plan); G.plan = null; }
+  if (!S.plan) return; const pts = []; S.plan.forEach((p, i) => { if (i) pts.push(V(...S.plan[i - 1]), V(...p)); });
+  G.plan = line(pts, C("ref"), true); let d = 0; const a = G.plan.geometry.attributes, L = a.lineDistance;        // dashes run on over the segments
+  for (let i = 0; i < pts.length; i += 2) { const l = pts[i].distanceTo(pts[i + 1]); L.setX(i, d); d += l; L.setX(i + 1, d); }
+  GL.scene.add(G.plan);
+}
+const lbls = {};
+function label(key, v, text) {
+  const el = lbls[key] ||= $("#labels").appendChild(Object.assign(document.createElement("div"), {className: "l3"})), p = v.clone().project(GL.cam), on = p.z < 1 && Math.abs(p.x) < 1.05 && Math.abs(p.y) < 1.05;
+  el.style.display = on ? "block" : "none"; el.textContent = text;
+  el.style.transform = `translate(${((p.x + 1) / 2 * G.w).toFixed(1)}px, ${((1 - p.y) / 2 * G.h).toFixed(1)}px) translate(6px, -50%)`;
+}
+function draw3d(s) {
+  if (!GL) return;
+  const r = $("#view").getBoundingClientRect();
+  if (r.width !== G.w || r.height !== G.h) { G.w = r.width; G.h = r.height; GL.R.setSize(r.width, r.height, false); GL.cam.aspect = r.width / r.height; GL.cam.updateProjectionMatrix(); }
+  const k = G.cam, az = k.az * Math.PI / 180, el = k.el * Math.PI / 180;
+  GL.cam.position.set(k.t[0] + k.dist * Math.cos(el) * Math.cos(az), k.t[1] + k.dist * Math.cos(el) * Math.sin(az), k.t[2] + k.dist * Math.sin(el)); GL.cam.lookAt(...k.t); GL.cam.updateMatrixWorld();
+  const ok = s && s.p[0] != null && s.a[0] != null; G.veh.visible = G.drop.visible = ok;
+  if (ok) {
+    const [ro, pi, ya] = s.a, [cr, sr, cp, sp, cy, sy] = [Math.cos(ro), Math.sin(ro), Math.cos(pi), Math.sin(pi), Math.cos(ya), Math.sin(ya)];
+    G.veh.setRotationFromMatrix(new THREE.Matrix4().makeBasis(V(cp * cy, cp * sy, -sp), V(sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, sr * cp), V(cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp)));
+    G.veh.position.copy(V(...s.p)); const a = G.drop.geometry.attributes.position, p = V(...s.p); a.setXYZ(0, p.x, p.y, p.z); a.setXYZ(1, p.x, p.y, 0); a.needsUpdate = true; G.drop.computeLineDistances();
+  }
+  G.ball.visible = !!(s && s.sp[0] != null); if (G.ball.visible) G.ball.position.copy(V(...s.sp));
+  if (G.plan) G.plan.visible = !!(s && s.sp[0] != null);
+  G.trail.upTo(S.follow ? null : S.t); for (const [key, v] of G.marks || []) label(key, v, tx(key));
+  GL.R.render(GL.scene, GL.cam);
+}
+function setView(v) { const k = G.cam, h = S.hello, d = h && h.fence ? h.fence[1] - h.fence[0] : 6; Object.assign(k, {t: [0, 0, v === "top" ? 0 : 0.8], dist: 1.35 * d}, {v3d: {az: 215, el: 26}, top: {az: 180.01, el: 89.9}, side: {az: 270, el: 2}, front: {az: 180, el: 2}}[v]); S.dirty = true; }
+let drag = null; const c3 = $("#c3d");
+c3.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY]; c3.setPointerCapture(e.pointerId); }); c3.addEventListener("pointerup", () => drag = null);
+c3.addEventListener("pointermove", e => { if (!drag) return; G.cam.az -= (e.clientX - drag[0]) * 0.4; G.cam.el = Math.max(1, Math.min(89.9, G.cam.el + (e.clientY - drag[1]) * 0.3)); drag = [e.clientX, e.clientY]; S.dirty = true; });
+c3.addEventListener("wheel", e => { e.preventDefault(); G.cam.dist = Math.max(1, Math.min(60, G.cam.dist * Math.exp(e.deltaY * 0.001))); S.dirty = true; }, {passive: false});
+
+// ------------------------------------------------------------------ plots: one quantity, one axis each
+const PLOTS = [
+  {key: "p_x", s: () => [["path", "vehicle", s => s.p[0]], ["ref", "ref", s => s.sp[0], 1]]},
+  {key: "p_y", s: () => [["path", "vehicle", s => s.p[1]], ["ref", "ref", s => s.sp[1], 1]]},
+  {key: "p_z", s: () => [["path", "vehicle", s => s.p[2] == null ? null : -s.p[2]], ["ref", "ref", s => s.sp[2] == null ? null : -s.sp[2], 1]]},
+  {key: "p_e", s: () => [["", "vehicle", err]], zero: 1},
+  {key: "p_age", s: () => [["attitude", "s1", s => s.age[0]], ["mocap", "s2", s => s.age[1]]], zero: 1, cap: 400, lim: () => S.hello.limits.mc},
+  {key: "p_th", law: 1, s: () => S.hello.laws.map(n => [n, null, s => { const c = cmdOf(s, n); return c && c[3]; }])},
+  {key: "p_tilt", law: 1, s: () => S.hello.laws.map(n => [n, null, s => tilt(cmdOf(s, n))]), zero: 1},
+];
+const PL = 46, PR = 8, PT = 17, PB = 4;
+function buildPlots() {
+  $("#plots").innerHTML = ""; for (const p of PLOTS) {
+    p.el = null; if (p.law && !S.hello.laws.length) continue;
+    const d = document.createElement("div"), cv = document.createElement("canvas"); d.className = "plot"; d.append(cv); $("#plots").append(d); p.el = cv;
+    cv.addEventListener("mousemove", e => hover(e, p)); cv.addEventListener("mouseleave", () => { $("#tip").style.display = "none"; S.hover = null; S.dirty = true; });
+    cv.addEventListener("click", e => { S.follow = S.playing = false; S.t = msAt(e, cv); S.dirty = true; });
+  }
+}
+function range() { const a = S.H[0].ms, b = tail(S.H).ms; if (S.hello.replay) return [a, Math.max(b, a + 1000)]; const e = S.follow ? b : Math.max(S.t, a + 60000); return [Math.max(a, e - 60000), Math.max(e, a + 1000)]; }
+function msAt(e, cv) { const r = cv.getBoundingClientRect(), [a, b] = range(); return a + Math.max(0, Math.min(1, (e.clientX - r.left - PL) / (r.width - PL - PR))) * (b - a); }
+function drawPlots() {
+  if (!S.H.length) return; const [t0, t1] = range(), i0 = find(S.H, t0), i1 = find(S.H, t1), dpr = window.devicePixelRatio || 1, ink = C("text-secondary"), mut = C("text-muted");
+  for (const p of PLOTS) {
+    if (!p.el) continue; const cv = p.el, w = cv.clientWidth, h = cv.clientHeight; if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+    const g = cv.getContext("2d"), ser = p.s(), step = Math.max(1, Math.floor((i1 - i0) / (w * 1.5))); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h); g.font = "11px system-ui, sans-serif";
+    const data = ser.map(([, , f]) => { const o = []; for (let i = i0; i <= i1; i += step) { let v = f(S.H[i]); if (v != null && p.cap) v = Math.min(v, p.cap); o.push([S.H[i].ms, v]); } return o; });
+    let lo = p.zero ? 0 : Infinity, hi = -Infinity; for (const o of data) for (const [, v] of o) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (!isFinite(hi)) { lo = 0; hi = 1; } const pad = Math.max((hi - lo) * 0.08, p.zero ? 0.01 : 0.02); hi += pad; if (!p.zero) lo -= pad;
+    const X = t => PL + (t - t0) / (t1 - t0) * (w - PL - PR), Y = v => PT + (hi - v) / (hi - lo) * (h - PT - PB), nd = hi - lo > 50 ? 0 : hi - lo > 5 ? 1 : 2;
+    g.strokeStyle = C("line"); g.lineWidth = 1; g.fillStyle = mut; g.textAlign = "right"; for (const v of [lo + (hi - lo) * 0.1, (lo + hi) / 2, hi - (hi - lo) * 0.1]) { g.beginPath(); g.moveTo(PL, Y(v)); g.lineTo(w - PR, Y(v)); g.stroke(); g.fillText(v.toFixed(nd), PL - 5, Y(v) + 4); }
+    if (p.lim && p.lim() < hi) { g.setLineDash([2, 3]); g.strokeStyle = C("critical"); g.beginPath(); g.moveTo(PL, Y(p.lim())); g.lineTo(w - PR, Y(p.lim())); g.stroke(); g.setLineDash([]); }
+    g.save(); g.beginPath(); g.rect(PL, PT - 2, w - PL - PR, h - PT); g.clip();
+    ser.forEach(([name, col, , dash], k) => { g.strokeStyle = col ? C(col) : lawColor(name); g.lineWidth = dash ? 1.3 : 1.8; g.setLineDash(dash ? [4, 3] : []); g.beginPath(); let on = false; for (const [t, v] of data[k]) { if (v == null) { on = false; continue; } on ? g.lineTo(X(t), Y(v)) : g.moveTo(X(t), Y(v)); on = true; } g.stroke(); });
+    g.restore(); g.setLineDash([]); g.textAlign = "left"; g.fillStyle = ink; g.fillText(tx(p.key), PL, 11); let x = w - PR; g.textAlign = "right";
+    for (const [name, col, , dash] of [...ser].reverse()) if (name) { const s = T[lang][name] && !p.law ? tx(name) : name; g.fillStyle = ink; g.fillText(s, x, 11); x -= g.measureText(s).width + 5; g.strokeStyle = col ? C(col) : lawColor(name); g.lineWidth = 2; g.setLineDash(dash ? [4, 3] : []); g.beginPath(); g.moveTo(x - 16, 7); g.lineTo(x, 7); g.stroke(); g.setLineDash([]); x -= 28; }
+    for (const [t, c] of [[S.follow ? null : S.t, ink], [S.hover, mut]]) if (t != null && t >= t0 && t <= t1) { g.strokeStyle = c; g.lineWidth = 1; g.beginPath(); g.moveTo(X(t), PT); g.lineTo(X(t), h); g.stroke(); }
+  }
+}
+function hover(e, p) {
+  if (!S.H.length) return; S.hover = msAt(e, p.el); const s = S.H[find(S.H, S.hover)], tip = $("#tip");
+  tip.textContent = `${rel(s.ms).toFixed(2)} s\n` + p.s().map(([n, , f]) => `${n ? (T[lang][n] && !p.law ? tx(n) : n) + "  " : ""}${num(f(s), 3)}`).join("\n");
+  tip.style.display = "block"; tip.style.left = Math.min(e.clientX + 14, innerWidth - 190) + "px"; tip.style.top = e.clientY + 12 + "px"; S.dirty = true;
+}
+
+// ------------------------------------------------------------------ side panel
+const row = (...c) => "<tr>" + c.map(v => `<td>${v}</td>`).join("") + "</tr>", over = (v, lim, n = 0, u = "") => v != null && v > lim ? `<b>${num(v, n, u)} !</b>` : num(v, n, u);
+function drawSide(s, st) {
+  const h = S.hello; if (!h) { $("#head").innerHTML = `<div class="t">${tx("connecting")}</div>`; return; }
+  const w = st ? st.warnings : [], L = h.limits, ph = s ? s.ph : h.mode === "record" ? "record" : "wait";
+  $("#head").className = w.length || !S.up && !h.replay ? "bad" : "";
+  $("#head").innerHTML = `<div class="t">${!S.up && !h.replay ? tx("lost_prog") : `${tx("ph_" + ph)}: ${w.length ? tx("warns")(w.length) : tx("nowarn")}`}</div>` + w.map(v => `<div class="warn">${esc(v[lang])}</div>`).join("") +
+    (st && ph === "wait" ? `<div class="d">${st.ready ? tx("ready") : tx("notready")}${st.ready ? "" : "<br>" + st.problems.map(esc).join("<br>")}</div>` : "") + `<div class="d">${tx("tx_" + h.tx)}</div>`;
+  if (!st || !s) return;
+  $("#tveh").innerHTML = row(tx("mode"), esc(st.mode || "—")) + row(tx("armed"), st.armed == null ? "—" : tx(st.armed ? "on" : "off")) +
+    row(tx("battery"), (st.battery_v != null && st.battery_v < L.battery ? `<b>${num(st.battery_v, 2, " V")} !</b>` : num(st.battery_v, 2, " V")) + (st.current_a == null ? "" : `, ${num(st.current_a, 1, " A")}`)) +
+    row(tx("pos"), s.p[0] == null ? "—" : `${num(s.p[0], 2)} / ${num(s.p[1], 2)} / ${num(-s.p[2], 2)} m`) + (err(s) == null ? "" : row(tx("err"), num(err(s), 3, " m"))) + row(tx("hdg"), num(st.delta0_deg, 1, "°"));
+  const pct = v => v == null ? "—" : (100 * v).toFixed(1) + " %";
+  $("#tstr").innerHTML = `<tr>${["stream", "age", "rate", "lost"].map(k => `<th>${tx(k)}</th>`).join("")}</tr>` + row(tx("s_att"), over(st.att_age_ms, L.att), num(st.att_hz), st.loss != null && st.loss > L.loss ? `<b>${pct(st.loss)} !</b>` : pct(st.loss)) +
+    row(tx("s_mc"), over(st.mc_age_ms, L.mc), num(st.mc_used_hz), pct(st.mc_lost)) + row(tx("s_ekf"), num(st.ekf_age_ms), "", "") + row(tx("s_hb"), num(st.hb_age_ms), "", "") +
+    `<tr><td>${tx("rtt")}</td><td colspan="3">${num(st.rtt_p50_ms)} / ${over(st.rtt_p95_ms, L.rtt)} ms</td></tr><tr><td>${tx("unc")}</td><td colspan="3">${num(st.clock_unc_ms, 1, " ms")}</td></tr><tr><td>${tx("late")}</td><td colspan="3">${num(st.late_ms, 1, " ms")}</td></tr>` +
+    (Object.keys(st.rejected).length ? `<tr><td colspan="4" style="text-align:left;white-space:normal">${tx("refused")} ${Object.entries(st.rejected).map(([k, n]) => `${tx("reject")[k] || k} ${n}`).join(", ")}</td></tr>` : "");
+  $("#lawbox").hidden = !h.laws.length;
+  const can = !h.replay && S.up && s.ph === "hold", key = h.laws.join() + can + s.law + lang;
+  if ($("#tlaw").dataset.key !== key) {
+    $("#tlaw").dataset.key = key; $("#tlaw").innerHTML = `<tr>${["law", "roll", "pitch", "thrust"].map(k => `<th>${tx(k)}</th>`).join("")}<th></th></tr>` + h.laws.map(n => `<tr data-law="${n}"><td><span class="sw" style="border-color:${lawColor(n)}"></span>${esc(n)}</td><td></td><td></td><td></td><td>${s.law === n ? tx("active") : can ? `<button data-cmd="select ${n}">${tx("use")}</button>` : ""}</td></tr>`).join("");
+  }
+  for (const tr of document.querySelectorAll("#tlaw tr[data-law]")) { const c = cmdOf(s, tr.dataset.law) || []; [num(deg(c[0]), 1), num(deg(c[1]), 1), num(c[3], 3)].forEach((v, i) => tr.children[i + 1].textContent = v); }
+  for (const b of document.querySelectorAll("#controls button[data-cmd]")) b.disabled = !S.up || {engage: s.ph !== "wait", go: s.ph !== "hold", stop: s.ph === "wait"}[b.dataset.cmd];
+}
+function drawEvents() {
+  const t = S.follow ? Infinity : S.t, list = S.ev.filter(e => e.ms <= t && e.kind !== "session").slice(-60).reverse();
+  $("#events").innerHTML = list.map(e => { let x = e.text; if (e.kind === "handover") { const h = JSON.parse(x); x = `(${h.origin.map(v => v.toFixed(2)).join(", ")}) m, ${tx("thrust")} ${h.hover_thrust.toFixed(3)}, ${tx("hdg")} ${h.delta0_deg.toFixed(1)}°`; } if (e.kind === "phase") x = tx("ph_" + x); if (e.kind === "command") x = T[lang][x] || x; if (e.kind === "ok") x = x.replace(/^over: /, ""); return `<div><b>${rel(e.ms).toFixed(1)} s</b>${esc(tx("ev")[e.kind] || e.kind)}: ${esc(x)}</div>`; }).join("");
+}
+const post = text => fetch("command", {method: "POST", headers: {"X-Ground": "1"}, body: text}).catch(() => {});
+function buildStatic() {
+  document.documentElement.lang = lang; document.title = tx("title"); $("#title").textContent = tx("title"); const h = S.hello;
+  $("#sub").textContent = h ? `${h.replay ? tx("recorded") : tx("live")} · ${h.site} · ${h.task}${h.folder ? " · " + h.folder.split(/[\\/]/).pop() : ""}` : tx("connecting");
+  document.querySelectorAll("[data-t]").forEach(e => e.textContent = tx(e.dataset.t)); document.querySelectorAll("[data-lang]").forEach(b => b.classList.toggle("on", b.dataset.lang === lang));
+  $("#views").innerHTML = ["v3d", "top", "side", "front"].map(v => `<button data-view="${v}" title="${tx("reset")}">${tx(v)}</button>`).join(""); $("#nogl").textContent = tx("nogl");
+  $("#legend3").innerHTML = `<span><span class="sw" style="border-color:var(--vehicle)"></span>${tx("path")}</span><span><span class="sw dash" style="border-color:var(--ref)"></span>${tx("ref")}</span><span><span class="sw" style="border-color:#8a8882"></span>${tx("net")}</span><span><span class="sw dash" style="border-color:var(--critical)"></span>${tx("inner")}</span>`;
+  $("#controls").innerHTML = !h || h.replay ? "" : `<div class="ctl">${h.mode === "shadow" ? ["engage", "go", "stop"].map(c => `<button data-cmd="${c}">${tx(c)}</button>`).join("") : ""}</div><div class="ctl"><input id="mark" placeholder="${tx("mark")}" maxlength="200"><button id="addmark">${tx("add")}</button></div>`;
+  delete $("#tlaw").dataset.key; S.dirty = S.evDirty = true;
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.cmd) post(b.dataset.cmd); if (b.dataset.view) setView(b.dataset.view);
+  if (b.dataset.lang) { lang = b.dataset.lang; try { localStorage.setItem("ground-lang", lang); } catch (x) { /* private window */ } buildStatic(); }
+  if (b.id === "addmark" && $("#mark").value.trim()) { post("mark " + $("#mark").value.trim()); $("#mark").value = ""; }
+  if (b.id === "speed") { S.speed = SPEEDS[(SPEEDS.indexOf(S.speed) + 1) % SPEEDS.length]; b.textContent = S.speed + "x"; }
+  if (b.id === "play" && S.H.length) { if (!S.hello.replay && !S.follow && !S.playing) S.follow = true; else if (S.follow) { S.follow = false; S.t = tail(S.H).ms; if (S.hello.replay) { S.t = S.H[0].ms; S.playing = true; } } else { S.playing = !S.playing; if (S.playing && S.t >= tail(S.H).ms) S.t = S.H[0].ms; } S.dirty = S.evDirty = true; }
+});
+$("#slider").addEventListener("input", e => { if (!S.H.length) return; S.follow = S.playing = false; const a = S.H[0].ms; S.t = a + e.target.value / 1000 * (tail(S.H).ms - a); S.dirty = S.evDirty = true; });
+
+// ------------------------------------------------------------------ messages and drawing
+function take(m) {
+  if (m.k === "hello") { S.hello = m; buildStatic(); buildPlots(); buildSite(); }
+  else if (m.k === "s") {
+    S.H.push(m); if (m.plan) { S.plan = m.plan; drawPlan(); } if (GL && m.p[0] != null) G.trail.add(V(...m.p), m.ms);
+    if (S.H.length > MAX) { S.H.splice(0, 10000); if (GL) { G.trail.clear(); for (const s of S.H) if (s.p[0] != null) G.trail.add(V(...s.p), s.ms); } }
+  } else if (m.k === "st") { S.st.push(m); if (S.st.length > MAX / 4) S.st.splice(0, 2500); }
+  else if (m.k === "ev") { S.ev.push(m); S.evDirty = true; }
+  S.dirty = true;
+}
+function connect() {
+  const es = new EventSource("stream"); let loading = false;
+  es.addEventListener("reset", () => { Object.assign(S, {H: [], st: [], ev: [], plan: null, follow: true, playing: false, up: true, hello: null}); if (GL) { G.trail.clear(); drawPlan(); } loading = true; });
+  es.addEventListener("ready", () => { loading = false; if (S.hello && S.hello.replay && S.H.length) { S.follow = false; S.playing = true; S.t = S.H[0].ms; } S.dirty = true; });
+  es.onmessage = e => { take(JSON.parse(e.data)); }; es.onerror = () => { S.up = false; S.dirty = true; };
+}
+let last = 0, slow = 0;
+function frame(ts) {
+  const dt = Math.min(200, ts - last); last = ts; requestAnimationFrame(frame);
+  if (S.playing && S.H.length) { S.t += dt * S.speed; if (S.t >= tail(S.H).ms) { S.t = tail(S.H).ms; S.playing = false; } S.dirty = true; }
+  if (!S.dirty) return; S.dirty = false; const s = cur(); draw3d(s);
+  if (ts - slow < 90 && !S.hover) { S.dirty = true; return; } slow = ts;
+  drawPlots(); drawSide(s, curSt()); if (S.evDirty || S.playing) { drawEvents(); S.evDirty = false; }
+  if (S.H.length) { const a = S.H[0].ms, b = tail(S.H).ms, t = S.follow ? b : S.t; $("#slider").value = b > a ? 1000 * (t - a) / (b - a) : 1000; $("#tlabel").textContent = `${rel(t).toFixed(1)} / ${rel(b).toFixed(1)} s`; }
+  $("#play").textContent = !S.hello || S.hello.replay ? tx(S.playing ? "pause" : "play") : tx(S.follow ? "pause" : "golive"); $("#speed").hidden = !S.hello || !S.hello.replay;
+}
+if (GL) initScene(); buildStatic(); connect(); requestAnimationFrame(frame); window.addEventListener("resize", () => S.dirty = true);
+</script>
+</body>
+</html>
