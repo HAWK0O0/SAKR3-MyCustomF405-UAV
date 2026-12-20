@@ -56,6 +56,8 @@ cd ~/ardupilot && ./waf copter
 | `client/supervisor.py` | controller-fault check (non-finite command), command clamps (total tilt, thrust) + trip conditions; BRAKE stopping-point model for the fence |
 | `client/outer_loop.py` | event-driven loop over MAVLink, one control step per FC position sample; records everything |
 | `client/state_source.py` | motion capture as the outer loop's position / velocity source: per-step reading (extrapolated over the sample's age), velocity from positions, heading offset before handover; `RealMocapStream` lists what the real system still has to answer (`TODO(mocap-real)`) |
+| `client/{clock,telemetry,pipeline,fc_link,ground_loop}.py`, `runner/{ground_run,link_sim}.py`, `scenarios/indoor/` | the outer loop on the ground computer's clock, the emulated Wi-Fi link and the indoor site, see "Indoor site" |
+| `client/law_manager.py` | several laws behind the one interface: one active, others computed alongside, switching only when allowed |
 | `runner/mocap_sim.py` | SITL mocap: the simulator's truth (`SIM_STATE`) in a rotated mocap frame, with rate, delay, noise and losses |
 | `client/laws.py` | registry of outer-loop laws a scenario can name (`pd`, or any `module:Class`) |
 | `client/trajectory.py` | smooth reference trajectories (circle, figure 8) with velocity / acceleration for feedforward |
@@ -231,8 +233,7 @@ bodies of 3–19 markers with a movable pivot; a body counts as lost below 85% o
 noise and the usable volume are still open. Planned receiver: a small C++ forwarder on the SDK's Linux
 library (as in NOKOV's ROS driver `NOKOV-MOCAP/mocap_nokov`) feeding a `NokovMocapStream` in place of
 `RealMocapStream`. Over the Wi-Fi link the FC's messages arrive late while the mocap does not, so a mocap
-sample can be newer than the step's FC time; the step's time base must change before the
-`FUTURE_TOL_S` check (0.05 s) is used on the vehicle. Details: `algorithm_design_inputs.md`, sections 二, 三 and 五.
+sample can be newer than the step's FC time: `loop.clock: ground` solves this ("Indoor site" below). Details: `algorithm_design_inputs.md`, sections 二, 三 and 五.
 
 Check flights (2026-12-10, `~/uavsim_runs/mocap_check/`, flight version `2f60d20b4b8e`; `runner/mocap_sim.py`
 and `runner/disturbance.py` now count in the flight version): figure 8 (`tasks/figure8.yaml`, up to 1.5 m/s),
@@ -245,6 +246,58 @@ optical-flow profile, PD law, seed 1, loop at 1×, mocap frame rotated 30°.
 | mocap, heading not aligned | task bounds not met: trajectory RMS 0.399 m, max 0.674 m. The law's axes 31° off the mocap axes |
 | mocap outage 0.5 s at 10 s | trip at 10.16 s, `mocap lost: newest sample 0.164 s old (limit 0.15 s)`; that step sent nothing; BRAKE, then LAND, landed |
 | mocap yaw error 15° from 8 s | trip at 8.02 s, `heading drift 14.4 deg > 10`; BRAKE, then LAND, landed |
+
+## Indoor site: ground clock, emulated link, rectangular fence (2026-12-19)
+
+The real flights are planned in a netted room of about 6 × 4 × 2 m, with the outer loop on a ground PC, motion
+capture over a cable and the FC behind a Wi-Fi bridge. `scenarios/indoor/` is that site in SITL: `_site.yaml`
+holds everything its tasks share (each number with its source; most are placeholders), and `t1_hover`,
+`t2_height`, `t3_circle`, `t4_figure8` extend it (scenario key `extends:`). Older scenarios do not change:
+`loop.clock: fc`, the default, is the loop described above.
+
+**Why another loop.** The event-driven loop steps on every position message of the FC and takes its time as
+"now". Behind a link with delay a fresh mocap sample then seems to come from the future: it is not
+extrapolated, and above 50 ms it is a fault. With `loop.clock: ground` the loop steps every 20 ms on the
+ground computer's clock, and every stream is mapped to that clock:
+
+| Piece | Where | What it does |
+|---|---|---|
+| clocks | `client/clock.py` | FC time ↔ ground time from TIMESYNC (error at most half the shortest round trip of the last 10 s) and, as a bound, from the fastest one-way message; reboot and uint32 wrap handled |
+| telemetry | `client/telemetry.py` | the newest attitude, position, target, mode; age on the ground clock; losses from the MAVLink sequence numbers; old messages not used. Knows nothing of MAVLink, so a recording feeds it as well |
+| one step | `client/pipeline.py` | state → checks → law → limits. Reads no clock and sends nothing: the same inputs and times give the same result, live and replayed. Also the handover window and the reasons to refuse a handover |
+| timing, sending | `client/ground_loop.py`, `client/fc_link.py` | one step per period, missed periods counted, not caught up; BRAKE repeated until the FC confirms it, but only on the strength of a heartbeat that still says GUIDED, so a pilot who took over during a gap is not overruled. `TxGuard` limits what the program may send at all: `silent`, `telemetry`, `control` |
+| link | `runner/link_sim.py` (`link:`) | a process between client and SITL that delays, jitters and drops MAVLink frames per direction, in bursts and in scheduled outages; from before the clock sync on |
+| mocap | `runner/mocap_sim.py` | the simulator's truth over a connection of its own, as the mocap's cable is; extra: jitter, a wrong reported latency, samples of another body |
+| flight | `runner/ground_run.py` | handover, loop and fallback for `runner/run.py`; everything before and after, the files and the verdicts are the same. Also written: `telemetry.jsonl.gz`, `link.csv`, manifest key `ground_loop` |
+
+**Protections added** (`safety:`; all off outside this site): a rectangle fixed to the room, moved inwards by
+the vehicle's radius and a margin, for the position and for the point where BRAKE would stop; the predicted stop
+in height; distance to the reference; age of the attitude; commands that do not arrive (the FC repeats the
+thrust it was last given: if that is none of ours for 0.45 s, the way to the FC is broken although its telemetry
+still comes). Before a run the reference itself is checked against the fence, braking included, and a task
+that does not fit is refused, in the scenario check and again at handover from the measured position.
+
+**Results** (SITL, 1.30 kg, PD law with feedforward, placeholders as in `_site.yaml`: link 8 ms + 4 ms jitter + 1 %
+loss each way, mocap 100 Hz, 10 ms):
+
+| Batch | Result |
+|---|---|
+| `indoor_check`, 4 tasks × 3 seeds | 12 of 12 flown, within their bounds, landed. Hover 2.5 cm RMS horizontally, 3 mm in height; height step of 0.25 m with 18 % overshoot; circle 7.5 cm RMS; figure-eight (3.0 × 1.5 m, two laps, 0.30 m of climb) about 10 cm RMS, 17 cm at most |
+| `tests/t7_indoor_faults.py`, 14 cases | each ends as expected: mocap lost for 0.1 s is flown through, for longer it trips at 0.16 s; another body, a turning heading, a lost link up, down or both ways, commands not arriving (0.46 s), a pilot's takeover (nothing sent afterwards), handover refused for a wrong heading or place |
+| `indoor_link`, figure-eight | 60 ms of delay each way changes the error by less than its scatter (0.09–0.10 m RMS). 30 ms with 15 ms of jitter and 5 % loss trips in 3 of 3 runs on the age of the attitude, landing each time: jitter is the limit, not delay |
+
+**What the protections cannot do.** A push to 2 m/s in the middle of the room ends 1.9–2.1 m away, at or past the
+net: BRAKE needs that far to stop, whatever the ground program does. The stopping model assumes a working
+BRAKE with a valid position estimate on the FC. With the link lost both ways nothing can be commanded: the FC
+levels after `GUID_TIMEOUT` and drifts until the pilot takes over or the link returns.
+
+```bash
+python runner/run.py scenarios/indoor/t4_figure8.yaml --instance 0        # one task, ~1 min (real time)
+python runner/batch.py scenarios/batches/indoor_check.yaml               # 12 runs, ~1 min
+python runner/batch.py scenarios/batches/indoor_link.yaml                # 12 runs, ~1 min
+python tests/t7_indoor_faults.py                                          # 14 cases, ~1 min
+python tests/test_unit_ground.py                                          # no SITL: 13 checks
+```
 
 ## Scenarios and batches (M3)
 

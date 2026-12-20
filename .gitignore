@@ -2,6 +2,8 @@
 sim/results/
 sim/docs/
 sim/_tmp/
+# laws under test, not part of this repository
+sim/candidates/
 
 # Python
 __pycache__/

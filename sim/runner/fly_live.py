@@ -15,19 +15,21 @@ replay viewer draws the flight while it is flown. After the landing the run is e
 
 The flight is not touched. Nothing is requested from or sent to the FC, and no file of the flight
 version (runner/manifest.py: client/, runner/run.py, ...) is changed, so finished batch runs stay
-reusable. This script wraps three names run_scenario() uses, without changing what they do:
+reusable. This script wraps names run_scenario() uses, without changing what they do:
   client.mav.connect      + a receive hook on the link (pymavlink message_hooks): position, attitude,
                             the FC's active target, mode and armed state, as the client receives them anyway
   runner.run.setpoint_fn  + remembers the handover point and yaw, for the reference shown live
   runner.run.OuterLoop    + the loop time of each step (start of the loop, events) and the end of the loop
+  runner.run.GroundFlight + the same for loop.clock: ground, and the state the law used in each step
 The publisher runs in the control process without a thread: one non-blocking sendto() per published
 sample (25 Hz FC time), after the step's command has been sent. With no server listening the datagrams
 go nowhere. An error in the publisher switches it off for the rest of the run; it never reaches the flight.
 
-Live is the FC's EKF estimate: the true position exists only in the .BIN log, after the flight.
-TODO: with state_source mocap the reference and the handover point are in the mocap frame while the live
-position is still the EKF in its own frame, so with frame_yaw_deg != 0 they do not line up live (the
-replay afterwards does, analysis/replay.py); publish the mocap position the law used instead.
+Live is the FC's EKF estimate: the true position exists only in the .BIN log, after the flight. With
+loop.clock: ground it is the motion-capture position the law used, in the mocap frame like the reference;
+before and after the loop the EKF, after it shifted to where the mocap saw the vehicle last.
+TODO: with loop.clock: fc and state_source mocap the live position is still the EKF in its own frame, so with
+frame_yaw_deg != 0 it does not line up with the reference live (the replay afterwards does).
 Runs go to the batch "live" (~/uavsim_runs/live/<run_id>), apart from the batch results.
 
 Datagrams (all carry the session id "sid"):
@@ -105,6 +107,7 @@ class Live:
         self.armed = False
         self.last_ms = self.pub_ms = self.t0_ms = None
         self.sp_fn, self.in_loop, self.hand_tail = None, False, None
+        self.row, self.shift = None, (0.0, 0.0, 0.0)      # ground loop: last step, mocap - EKF position
         self.pending = sorted(self.task["events"], key=lambda e: e["t_s"])
         self.resend, self.resend_wall = [], time.monotonic()
         run = sc["run"]
@@ -155,7 +158,12 @@ class Live:
             if self.pub_ms is not None and 0 <= ms - self.pub_ms < PERIOD_MS - 2:
                 return
             self.pub_ms = ms
-            f = {"k": "s", "sid": self.sid, "ms": ms, "p": [round(msg.x, 4), round(msg.y, 4), round(msg.z, 4)],
+            p = [v + d for v, d in zip((msg.x, msg.y, msg.z), self.shift)]
+            if self.in_loop and self.row is not None and self.row["x"] == self.row["x"]:
+                q = [self.row[k] for k in "xyz"]
+                self.shift = tuple(a - b for a, b in zip(q, (msg.x, msg.y, msg.z)))
+                p = q
+            f = {"k": "s", "sid": self.sid, "ms": ms, "p": [round(v, 4) for v in p],
                  "mode": self.mode, "armed": self.armed}
             att = self.att
             if att is not None:
@@ -242,7 +250,7 @@ class Live:
 
 def fly(sc: dict, run_id: str, batch: str, instance: int, live: Live, log=print) -> dict:
     """run_scenario() with the live publisher looking on (see the module text for what is wrapped)."""
-    connect0, setpoint0, loop0 = mav.connect, rr.setpoint_fn, rr.OuterLoop
+    connect0, setpoint0, loop0, ground0 = mav.connect, rr.setpoint_fn, rr.OuterLoop, rr.GroundFlight
 
     def connect(*a, **k):
         m = connect0(*a, **k)
@@ -268,11 +276,28 @@ def fly(sc: dict, run_id: str, batch: str, instance: int, live: Live, log=print)
         loop.run = run
         return loop
 
-    mav.connect, rr.setpoint_fn, rr.OuterLoop = connect, setpoint_fn, outer_loop
+    class Ground(ground0):
+        def fly(self, step_hook, duration_s):
+            tick0 = self.pipe.tick
+
+            def tick(now_ms):
+                tk = tick0(now_ms)
+                live.row = tk.row
+                return tk
+
+            def hook(t):
+                step_hook(t)
+                live.step(t)
+            self.pipe.tick = tick
+            res = super().fly(hook, duration_s)
+            live.loop_end(res.trip, res.trip_t)
+            return res
+
+    mav.connect, rr.setpoint_fn, rr.OuterLoop, rr.GroundFlight = connect, setpoint_fn, outer_loop, Ground
     try:
         summary = rr.run_scenario(sc, run_id, batch, instance, log)
     finally:
-        mav.connect, rr.setpoint_fn, rr.OuterLoop = connect0, setpoint0, loop0
+        mav.connect, rr.setpoint_fn, rr.OuterLoop, rr.GroundFlight = connect0, setpoint0, loop0, ground0
     live.done(summary)
     return summary
 
