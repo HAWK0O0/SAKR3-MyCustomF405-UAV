@@ -521,7 +521,7 @@ function runList(rs) {
     `<button id="fall" class="${S.onlyBad ? "" : "on"}">${tx("show_all")}</button><button id="fbad" class="${S.onlyBad ? "on" : ""}">${tx("only_bad")}</button>`;
   if (S.cause) $("#fclr").onclick = () => { S.cause = null; writeHash(); detail(); };
   else { $("#fall").onclick = () => { S.onlyBad = false; writeHash(); detail(); }; $("#fbad").onclick = () => { S.onlyBad = true; writeHash(); detail(); }; }
-  const label = r => [S.g ? null : gTitle(r.group), S.th ? null : thLabel(thOf(thKey(r))), `${tx("seed")} ${r.seed}`].filter(Boolean).join(" · ");
+  const label = r => [S.g ? null : gTitle(r.group), S.th ? null : thLabel(thOf(thKey(r))), r.cond ? tr(r.cond) : null, `${tx("seed")} ${r.seed}`].filter(Boolean).join(" · ");
   const link = (id, cmp) => `index.html#run=${encodeURIComponent(id)}${cmp ? "&cmp=" + encodeURIComponent(cmp) : ""}&cell=1`;
   $("#runs").innerHTML = shown.length ? shown.map(r => `<div class="run">
       <input type="checkbox" data-id="${esc(r.id)}"${S.picked.includes(r.id) ? " checked" : ""} aria-label="${esc(label(r))}">

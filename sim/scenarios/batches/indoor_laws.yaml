@@ -1,0 +1,48 @@
+# The indoor tasks with the hand-written laws of client/baselines.py: which law is better, by how much, and
+# which do not fly. Besides T1-T4 at the measured mass: T1 with two pushes, more payload, less thrust, and a
+# slower link for a few of the laws. Pushes are 0.45 m/s of speed each, small enough for the site.
+#   python runner/batch.py scenarios/batches/indoor_laws.yaml --base-instance 60
+# Some of the laws are expected to be stopped by the limits of the site; that is a result.
+name: indoor_laws
+description: indoor tasks, 15 hand-written laws, 2-3 seeds
+workers: 14
+common:
+  set: {controller.law: "client.baselines:Baseline", controller.args: {}, controller.hover_thrust: fc_out}
+  sweep:
+    controller.args.name: [pd_ff, pd_no_ff, pd_low, pd_high, pd_underdamped, pd_int, pd_wrong_prior, cascade_pi,
+                           pd_filtered, pd_lead_drag, observer_pd, lead_drag_stiff, cascade_stiff, pd_stiff, pd_too_stiff]
+    run.seed: [1, 2, 3]
+groups:
+  - {label: t1_hover, base: ../indoor/t1_hover.yaml, headline: hold_rms_h_m}
+  - {label: t2_height, base: ../indoor/t2_height.yaml, headline: seg1_final_err_m}
+  - {label: t3_circle, base: ../indoor/t3_circle.yaml, headline: traj_rms_m}
+  - {label: t4_figure8, base: ../indoor/t4_figure8.yaml, headline: traj_rms_m}
+  - label: t1_push
+    base: ../indoor/t1_hover.yaml
+    headline: iae_m_s
+    set:
+      task.events:
+        - {t_s: 4.0, push: {n: 1.5, e: 0.0, d: 0.0, ms: 300}}
+        - {t_s: 9.0, push: {n: 0.0, e: 1.5, d: 0.0, ms: 300}}
+  - label: t3_circle_heavy
+    base: ../indoor/t3_circle.yaml
+    headline: traj_rms_m
+    set: {vehicle.mass_kg: 1.55}
+    sweep: {run.seed: [1, 2]}
+  - label: t4_figure8_heavy
+    base: ../indoor/t4_figure8.yaml
+    headline: traj_rms_m
+    set: {vehicle.mass_kg: 1.55}
+    sweep: {run.seed: [1, 2]}
+  - label: t4_figure8_heavy_weak
+    base: ../indoor/t4_figure8.yaml
+    headline: traj_rms_m
+    set: {vehicle.mass_kg: 1.55, vehicle.derate: 0.85}
+    sweep: {run.seed: [1]}
+  - label: t4_figure8_link60
+    base: ../indoor/t4_figure8.yaml
+    headline: traj_rms_m
+    set: {link.up.delay_s: 0.060, link.down.delay_s: 0.060}
+    sweep:
+      controller.args.name: [pd_ff, pd_high, pd_lead_drag, cascade_pi, observer_pd, cascade_stiff, pd_stiff]
+      run.seed: [1, 2]

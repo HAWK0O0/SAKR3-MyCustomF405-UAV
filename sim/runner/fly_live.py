@@ -33,7 +33,8 @@ frame_yaw_deg != 0 it does not line up with the reference live (the replay after
 Runs go to the batch "live" (~/uavsim_runs/live/<run_id>), apart from the batch results.
 
 Datagrams (all carry the session id "sid"):
-  start  the scenario in words (analysis/labels.py), wind, altitude, duration      resent every 2 s,
+  start  the scenario in words (analysis/labels.py), wind, altitude, duration,
+         the site (net, fence) of a ground-clock run                               resent every 2 s,
                                                                                    like hand and ev
   s      one state sample: ms (FC time), p [n, e, d] and a [roll, pitch, yaw] of the EKF, mode, armed;
          during the outer loop also sp [n, e, d] (reference) and c [roll, pitch, yaw, thrust] (the FC's
@@ -58,6 +59,7 @@ if str(SIM) not in sys.path:
     sys.path.insert(0, str(SIM))
 
 from analysis import labels  # noqa: E402
+from analysis.replay import site_info  # noqa: E402
 from client import mav  # noqa: E402
 from runner import run as rr  # noqa: E402
 from runner.disturbance import GustProfile  # noqa: E402
@@ -114,6 +116,7 @@ class Live:
         self._keep({"k": "start", "sid": self.sid, "wall": time.time(), "run_id": run_id, "batch": batch,
                     "name": sc.get("name"), "alt_m": self.task["alt_m"], "duration_s": self.duration,
                     "wind": sc["environment"]["wind"], "band_m": sc["metrics"]["band_m"],
+                    "site": site_info(sc) if sc["loop"]["clock"] == "ground" else None,
                     "text": {"title": labels.task_title(sc.get("name")), "summary": labels.summary(sc),
                              "facts": labels.facts(sc, None, run.get("seed"), run.get("speedup"))}})
 
@@ -167,7 +170,10 @@ class Live:
                  "mode": self.mode, "armed": self.armed}
             att = self.att
             if att is not None:
-                f["a"] = [round(att.roll, 4), round(att.pitch, 4), round(att.yaw, 4)]
+                yaw = att.yaw                          # in a turned mocap frame: the heading the law used
+                if self.in_loop and self.row is not None and self.row["yaw"] == self.row["yaw"]:
+                    yaw = self.row["yaw"]
+                f["a"] = [round(att.roll, 4), round(att.pitch, 4), round(yaw, 4)]
             if self.in_loop:
                 t = (ms - self.t0_ms) / 1e3
                 if 0 <= t <= self.duration:

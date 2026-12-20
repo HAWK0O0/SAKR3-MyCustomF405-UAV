@@ -11,7 +11,11 @@ Frame: positions relative to the handover point, east / north / up [m]; time rel
 the outer loop [s] (takeoff is at negative times). With motion capture as the state source
 (manifest state_source) "north" / "east" are the mocap frame's axes, the frame the law flew in; the
 EKF is drawn in it by the rigid move that puts the EKF's handover point on the mocap one, rotated by
-the heading offset delta0 measured there (so its error starts at zero at handover).
+the heading offset delta0 measured there (so its error starts at zero at handover). Such a run also
+carries "abs", the handover point in the mocap frame (y, x, height): the viewer then shows mocap
+coordinates and heights above the floor. With a rectangular fence it carries "site" (net, area for the
+vehicle's centre, height limits) and "stop", where a BRAKE would have stopped from each moment
+(client/supervisor.py, from the state the law used); with a ground-clock loop the ages of the data.
 
 Next to the viewer it writes the batch overview (analysis/overview.html -> <out>/overview.html): every
 task x theta point at a glance, why runs did not pass, and a link from each run to its replay.
@@ -45,6 +49,7 @@ from analysis import labels  # noqa: E402
 from analysis.binlog import read_messages  # noqa: E402
 from analysis.diagnose import DIAG_FILE  # noqa: E402
 from analysis.truth import truth_frame, truth_frame_mocap  # noqa: E402
+from client.supervisor import SafetyLimits, Supervisor  # noqa: E402
 from sitl_runner import DEFAULT_HOME  # noqa: E402
 
 VIEWER = SIM / "analysis/replay_viewer.html"
@@ -52,6 +57,7 @@ OVERVIEW = SIM / "analysis/overview.html"
 THREE_JS = SIM / "analysis/three.min.js"              # three.js r159 (MIT), the viewer's only dependency
 RESULTS = SIM / "results"
 TRUTH_HZ = 25.0
+STOP_HZ = 10.0                                        # predicted stop points: 0.3 ms each
 KEY_METRICS = ["iae_m_s", "hold_rms_h_m", "hold_rms_v_m", "traj_rms_m", "traj_max_m", "ev0_max_dev_m",
                "ev0_recover_s", "ev1_max_dev_m", "ev2_max_dev_m", "seg1_overshoot_pct", "seg3_overshoot_pct",
                "max_tilt_deg", "thrust_p99", "est_err_h_rms_m", "est_err_v_rms_m", "est_drift_h_m",
@@ -67,6 +73,32 @@ def _r(a, nd=4):
 
 def _num(v):
     return None if v is None or (isinstance(v, float) and not math.isfinite(v)) else v
+
+
+def site_info(sc: dict) -> dict | None:
+    """The indoor site of a scenario for the viewer, in the mocap frame [m]; None without a rectangular fence."""
+    lim = SafetyLimits(**(sc.get("safety") or {}))
+    if lim.fence_type != "rect":
+        return None
+    return {"net": list(lim.fence_rect_m), "inner": list(lim.inner_rect()), "alt": [lim.alt_min_m, lim.alt_max_m]}
+
+
+def stop_series(r: pd.DataFrame, safety: dict, centre, rel) -> dict | None:
+    """Where a BRAKE commanded at each moment would stop, and how far that is inside the limits: the smallest
+    of the distances of the vehicle and of the stop point to the fence and to the height limits (< 0: stopped)."""
+    ok = np.flatnonzero(np.isfinite(r[["x", "y", "z", "vx", "vy", "vz"]]).all(axis=1))
+    if not len(ok):
+        return None
+    sup, lim = Supervisor(SafetyLimits(**safety), centre), SafetyLimits(**safety)
+    ok = ok[np.r_[True, np.diff(np.floor(r.t.to_numpy()[ok] * STOP_HZ)) > 0] | (ok == ok[-1])]
+    out = []
+    for q in r.iloc[ok].itertuples():
+        sx, sy, sa = sup.stop_point((q.x, q.y, q.z), (q.vx, q.vy, q.vz))
+        room = min(sup.fence_distance(q.x, q.y), sup.fence_distance(sx, sy), *(d for a in (-q.z, sa) for d in (a - lim.alt_min_m, lim.alt_max_m - a)))
+        out.append((q.t, sx, sy, -sa, room))
+    t, n, e, d, room = np.array(out).T
+    x, y, z = rel(n, e, d)
+    return {"t": _r(t, 3), "x": _r(x, 3), "y": _r(y, 3), "z": _r(z, 3), "room": _r(room, 3)}
 
 
 def export_run(rd: str | Path, group: str | None = None, headline: str | None = None) -> dict:
@@ -119,6 +151,14 @@ def export_run(rd: str | Path, group: str | None = None, headline: str | None = 
                     "takeover": (man.get("takeover") or {}).get("mode"), "wall_s": man.get("wall_s")},
            "metrics": {k: _num(v) for k, v in metrics.items() if not isinstance(v, (list, dict))},
            "key_metrics": [k for k in KEY_METRICS if k in metrics]}
+    site = site_info(sc) if frame else None
+    if frame:
+        out["abs"] = [round(float(v), 4) for v in (o[1], o[0], -o[2])]
+        sf = SafetyLimits(**sc["safety"])
+        out["limits_ms"] = {k: 1e3 * v for k, v in (("age", sf.att_timeout_s or sf.state_timeout_s), ("mage", sf.mocap_timeout_s),
+                                                    ("echo", sf.echo_timeout_s)) if v}
+    if site:
+        out["site"] = site
 
     # outer loop at 50 Hz: truth (attached), reference, EKF, command
     rows_f = rd / "rows.csv.gz"
@@ -135,6 +175,11 @@ def export_run(rd: str | Path, group: str | None = None, headline: str | None = 
                        "yaw": _r(np.degrees(r.yaw), 2),
                        "croll": _r(np.degrees(r.cmd_roll), 2), "cpitch": _r(np.degrees(r.cmd_pitch), 2),
                        "thrust": _r(r.cmd_thrust, 4), "clamped": [int(v) for v in r.clamped.astype(bool)]}
+        for k, col in (("age", "att_age_ms"), ("mage", "mc_age_ms"), ("echo", "echo_ms")):
+            if col in r and r[col].max() > 0:                  # 0 all the time: a loop paced by the FC's clock
+                out["loop"][k] = _r(r[col], 1)
+        if site:
+            out["stop"] = stop_series(r, sc["safety"], o[:2], enu)
 
     # whole flight (takeoff, loop, landing): truth from the .BIN, modes
     bins = sorted((rd / "logs").glob("*.BIN"))
@@ -196,7 +241,7 @@ def export_run(rd: str | Path, group: str | None = None, headline: str | None = 
     for p in man.get("pilot_modes_applied") or []:
         ev.append({"t": p.get("t_applied", p["t_s"]), "kind": "pilot", "label": labels.pilot_text(p["mode"])})
     if loop.get("trip"):
-        ev.append({"t": loop["trip_t"], "kind": "trip", "raw": loop["trip"],
+        ev.append({"t": loop["trip_t"], "kind": "trip", "raw": loop["trip"], "short": labels.TRIP_KINDS[labels.trip_kind(loop["trip"])],
                    "label": labels.fill(labels.L("外环停止：{w}", "outer loop stopped: {w}"), w=labels.trip_text(loop["trip"]))})
         ct = labels.cause_text(diag)
         if ct is not None:
@@ -232,7 +277,7 @@ def _write_run(args):
             "completed": m["completed"], "state": d["text"]["verdict"]["state"],
             # for the overview: the result in words, why it did not pass, the task's headline value
             "verdict": d["text"]["verdict"], "causes": d["text"]["causes"], "hv": d["headline_value"],
-            "_gi": d["group_info"]}
+            "_gi": d["group_info"], "_sc": json.loads((Path(rd) / "manifest.json").read_text())["scenario"]}
 
 
 def export(targets: list[tuple[Path, str | None]], out: Path, title: str, workers: int = 8,
@@ -251,6 +296,10 @@ def export(targets: list[tuple[Path, str | None]], out: Path, title: str, worker
     with Pool(min(workers, max(len(targets), 1))) as pool:
         res = pool.map(_write_run, [(str(rd), data_dir, g, headlines.get(g)) for rd, g in targets])
     errors = [r for r in res if "error" in r]
+    for g in {r["group"] for r in res if "error" not in r}:   # runs of one group that were not flown alike: say how
+        rs = [r for r in res if "error" not in r and r["group"] == g]
+        for r, v in zip(rs, labels.variant_texts([r.pop("_sc") for r in rs])):
+            r["cond"] = v
     for r in res:
         if "error" not in r:
             g = r["group"]

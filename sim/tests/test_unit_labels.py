@@ -18,6 +18,7 @@ sys.path.insert(0, str(SIM))
 import yaml  # noqa: E402
 
 from analysis import labels  # noqa: E402
+from runner.scenario import load_scenario  # noqa: E402
 
 NAN = float("nan")
 # every metric key analysis/metrics.py writes (runs.csv columns of the batches flown so far)
@@ -149,6 +150,30 @@ def test_events_and_trips_in_plain_words():
     assert labels.trip_kind("attitude stale: 0.320 s old (FC time)") == "state"
     assert "BRAKE" in labels.trip_text("FC left GUIDED (BRAKE)")["zh"]
     assert labels.trip_text("something new") == {"zh": "something new", "en": "something new"}   # unknown: as it is
+
+
+def test_refusals_and_inputs_in_plain_words():
+    t = labels.reason_text("handover refused: hover thrust estimate refused: 3 usable samples, 25 needed (not used: 1 outside "
+                           "window, 2 late), newest sample 980 ms old (limit 150 ms); attitude up to 414 ms old (limit 150 ms)")
+    assert t["zh"] == ("交接前的悬停推力估计不可用：可用样本 3 个，需要 25 个（未采用：不在交接窗口内 1 个，到得太晚 2 个），"
+                       "最新样本已是 980 ms 前的（上限 150 ms）；飞控姿态最旧 414 ms（上限 150 ms）")
+    assert t["en"].startswith("no valid hover thrust estimate before handover: 3 usable samples, 25 needed (not used: 1 outside the window, 2 too late)")
+    for why in ("0 usable samples, 25 needed", "420 ms without a sample (limit 200 ms), scatter 0.031 > 0.02",
+                "12 of 50 samples further than 0.05 from the median"):
+        zh = labels.reason_text("handover refused: hover thrust estimate refused: " + why)["zh"]
+        assert not re.search(r"sample|scatter|median|needed", zh), zh
+    assert "换过模式" in labels.reason_text("handover refused: the FC changed its mode during the window (now LOITER)")["zh"]
+    assert "没有称重记录" in labels.reason_text("ValueError: law 'x' needs the weighed mass and there is no weighing (preflight.weighed_mass)")["zh"]
+    assert labels.setting_text("state_source.mocap.reported_latency_s", None)["zh"] == "动捕不报告延迟"
+    assert labels.setting_text("state_source.mocap.reported_latency_s", 0.01)["en"] == "latency the mocap reports 10 ms"
+    assert "真实延迟" in labels.setting_text("state_source.mocap.reported_latency_s", "exact")["zh"]
+    from client.baselines import LAWS
+    assert set(LAWS) == set(labels.BASELINES)
+    sc = load_scenario(SIM / "scenarios/indoor/t1_hover.yaml")
+    sc["preflight"]["weighed_mass"].update(type="fixed", value_kg=1.3, source="秤", config_id="A")
+    row = next(r for r in labels.facts(sc, 0.5) if r["raw"] == "preflight.weighed_mass")
+    assert row["value"]["zh"] == "1.300 kg（秤，构型 A）"
+    assert any("自报延迟 10 ms" in r["value"]["zh"] for r in labels.facts(sc, 0.5))
 
 
 def test_verdict_sentences():
