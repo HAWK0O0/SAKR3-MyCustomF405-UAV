@@ -59,7 +59,7 @@ cd ~/ardupilot && ./waf copter
 | `client/{clock,telemetry,pipeline,fc_link,ground_loop}.py`, `runner/{ground_run,link_sim}.py`, `scenarios/indoor/` | the outer loop on the ground computer's clock, the emulated Wi-Fi link and the indoor site, see "Indoor site" |
 | `client/hover.py`, `runner/weighing.py` | the two numbers a law may be told before it flies: the hover command estimated in the handover window, and a weighing if there is one, see "What a law is told" |
 | `client/baselines.py` | 15 hand-written settings of five law structures, for comparisons (`scenarios/batches/indoor_laws.yaml`) |
-| `ground/`, `client/mocap_io.py`, `delivery/` | the ground program for the real vehicle: receive, check, record, replay, compute without sending (`ground/README.md`), and the package for the site (`delivery/README.md`, `tools/make_package.py`) |
+| `ground/`, `client/mocap_io.py`, `delivery/` | the ground program for the real vehicle: receive, check, record, replay, compute without sending (`ground/README.md`), and the package for the site (`delivery/README.md`, `tools/make_package.py`), which holds no file that can command the vehicle |
 | `client/law_manager.py` | several laws behind the one interface: one active, others computed alongside, switching only when allowed |
 | `runner/mocap_sim.py` | SITL mocap: the simulator's truth (`SIM_STATE`) in a rotated mocap frame, with rate, delay, noise and losses |
 | `client/laws.py` | registry of outer-loop laws a scenario can name (`pd`, or any `module:Class`) |
@@ -257,7 +257,8 @@ The real flights are planned in a netted room of about 6 × 4 × 2 m, with the o
 capture over a cable and the FC behind a Wi-Fi bridge. `scenarios/indoor/` is that site in SITL: `_site.yaml`
 holds everything its tasks share (each number with its source; most are placeholders), and `t1_hover`,
 `t2_height`, `t3_circle`, `t4_figure8` extend it (scenario key `extends:`). Older scenarios do not change:
-`loop.clock: fc`, the default, is the loop described above.
+`loop.clock: fc`, the default, is the loop described above. (One thing does: the estimate of the hover thrust is now
+checked in every run. `t5_steps_wind` states wider limits for it, as the FC's thrust scatters more in turbulence.)
 
 **Why another loop.** The event-driven loop steps on every position message of the FC and takes its time as
 "now". Behind a link with delay a fresh mocap sample then seems to come from the future: it is not
@@ -266,26 +267,30 @@ ground computer's clock, and every stream is mapped to that clock:
 
 | Piece | Where | What it does |
 |---|---|---|
-| clocks | `client/clock.py` | FC time ↔ ground time from TIMESYNC (error at most half the shortest round trip of the last 10 s) and, as a bound, from the fastest one-way message; reboot and uint32 wrap handled |
+| clocks | `client/clock.py` | FC time ↔ ground time from TIMESYNC (error at most half the shortest round trip of the last 10 s) and, as a bound, from the fastest one-way message; uint32 wrap handled; a reboot is believed after 0.3 s of stamps from the new clock, not after one old datagram |
 | telemetry | `client/telemetry.py` | the newest attitude, position, target, mode; age on the ground clock; losses from the MAVLink sequence numbers; old messages not used. Knows nothing of MAVLink, so a recording feeds it as well |
 | one step | `client/pipeline.py` | state → checks → law → limits. Reads no clock and sends nothing: the same inputs and times give the same result, live and replayed. Also the handover window and the reasons to refuse a handover |
-| timing, sending | `client/ground_loop.py`, `client/fc_link.py` | one step per period, missed periods counted, not caught up; BRAKE repeated until the FC confirms it, but only on the strength of a heartbeat that still says GUIDED, so a pilot who took over during a gap is not overruled. `TxGuard` limits what the program may send at all: `silent`, `telemetry`, `control` |
+| timing, sending | `client/ground_loop.py`, `client/fc_link.py` | one step per period, missed periods counted, not caught up; a step whose attitude is too old by the time the law has finished is not sent. After a trip: level at the measured hover thrust, then BRAKE, then LAND. Each mode is commanded until the FC confirms it, however long the link is away, but only on the strength of a heartbeat of the last 0.3 s that says GUIDED or a mode this program set itself, so a pilot who took over during a gap is not overruled. `TxGuard` limits what the program may send at all: `silent`, `telemetry`, `control` |
 | link | `runner/link_sim.py` (`link:`) | a process between client and SITL that delays, jitters and drops MAVLink frames per direction, in bursts and in scheduled outages; from before the clock sync on |
 | mocap | `runner/mocap_sim.py` | the simulator's truth over a connection of its own, as the mocap's cable is; extra: jitter, a wrong reported latency, samples of another body |
 | flight | `runner/ground_run.py` | handover, loop and fallback for `runner/run.py`; everything before and after, the files and the verdicts are the same. Also written: `telemetry.jsonl.gz`, `link.csv`, manifest key `ground_loop` |
 
 **What a law is told.** Only what exists on the real vehicle: the state made from packets that have arrived, the
-current reference, `dt`, and at construction two kinds of numbers, recorded with their sources in the manifest
-(`law.inputs`):
+current reference, `dt` (copies: what a law does to them stays there), and at construction two kinds of numbers,
+recorded with their sources in the manifest (`law.inputs`):
 
 - The hover command, estimated by `client/hover.py` from `ATTITUDE_TARGET.thrust` of the handover window alone:
   distinct, valid, fresh samples, enough of them, without a long gap, steady. Otherwise the handover is refused and
   nothing is put in its place. The limits (`controller.hover_estimate`) are placeholders until hover logs exist.
 - The mass, if the law asks for it (`WANTS`) and the vehicle was weighed: `preflight.weighed_mass` (none, ideal,
-  with an error, or a fixed reading). `vehicle.mass_kg` is what the simulator flies with and reaches no law.
+  with an error, or a fixed reading). `vehicle.mass_kg` is what the simulator flies with and reaches no law. In the
+  ground program the reading is `vehicle.weighed_mass` of `ground/site.yaml`, empty until the vehicle is weighed as it will fly.
 
 `controller.args` takes constants of the design only: declared by the law, plain values, the same for every vehicle.
-Names of measurements or of facts of the simulation are refused at any depth (`client/laws.py`).
+Names of measurements or of facts of the simulation are refused at any depth (`client/laws.py`). A batch in which two
+vehicles are flown with different constants, or different numbers for `hover_thrust`, is refused unless it says
+`per_vehicle_settings: <why>` (`sweep_tw__prior` does, to see what knowing the hover thrust would be worth). A
+scenario that names another law starts without the constants of the default one.
 `tests/test_unit_observability.py` replays one recording with other hidden parameters, other packets after a cut and
 other monitoring data and compares every input and command bit for bit.
 
@@ -297,31 +302,52 @@ the vehicle's radius and a margin, for the position and for the point where BRAK
 in height; distance to the reference; age of the attitude; commands that do not arrive (the FC repeats the
 thrust it was last given: if that is none of ours for 0.45 s, the way to the FC is broken although its telemetry
 still comes). Before a run the reference itself is checked against the fence, braking included, and a task
-that does not fit is refused, in the scenario check and again at handover from the measured position.
+that does not fit is refused, in the scenario check and again at handover from the measured position. A handover
+also needs a heartbeat that says GUIDED.
+
+The predicted stop carries the present acceleration (measured attitude, thrust the FC reports) through
+`brake_delay_s`; set that to 0.1 s plus what the link needs. Against 34 stops in SITL the vehicle went at most 0.56 m
+further than predicted horizontally and 0.13 m in height (before: 1.05 and 0.42 m); on average the prediction is
+0.25 m too far. ArduCopter's BRAKE starts its height control from the throttle of the moment: after a law with too
+little thrust the vehicle sank 0.95 m, to the floor, although the loop had tripped within 0.12 s. The level command
+at the hover thrust ahead of BRAKE ends that (lowest point 0.56 m instead of 0.04 m at 1.55 kg). **A pilot who takes
+over by switching the mode does not have this help**: after such a law the vehicle goes on sinking for about a second.
+
+**A run in which this computer was too slow is void**, whatever came out: a step that started more than
+`run.host_late_max_ms` (40 ms) late, or a simulator that paused, ends it as an error (`computer too slow: …`), and a
+batch flies it again, twice at most. Such a run says nothing about the law, and it enters no mean.
 
 **Results** (SITL, 1.30 kg, PD law with feedforward, placeholders as in `_site.yaml`: link 8 ms + 4 ms jitter + 1 %
 loss each way, mocap 100 Hz, 12 ms; errors in three dimensions against the simulator's truth, `analysis/report.py`):
 
 | Batch | Result |
 |---|---|
-| `indoor_check`, 4 tasks × 3 seeds | 12 of 12 flown, within their bounds, landed. RMS error: hover 2.1 cm; height step of 0.25 m 6.0 cm with 15 % overshoot; circle 6.4 cm while moving; figure-eight (3.0 × 1.5 m, two laps, 0.30 m of climb) 9.4 cm while moving, 17 cm at most |
-| `tests/t7_indoor_faults.py`, 20 cases | each ends as expected: mocap lost for 0.1 s is flown through, for longer it trips at 0.16 s; another body, a turning heading, a lost link up, down or both ways, commands not arriving (0.46 s), a pilot's takeover (nothing sent afterwards), handover refused for a wrong heading or place, for a gap in the link during the window, without thrust reports, or without a weighing that the law needs |
-| `indoor_link`, figure-eight | 60 ms of delay each way changes the error by less than its scatter (0.09–0.10 m RMS). 30 ms with 15 ms of jitter and 5 % loss trips in 3 of 3 runs on the age of the attitude, landing each time: jitter is the limit, not delay |
-| `indoor_latency`, figure-eight, true mocap delay 20 ms | reported 10 ms, 20 ms, 50 ms or nothing: 9.0–10.4 cm RMS, a wrong report hardly matters at this speed. Jitter of 10 ms on arrival trips in 3 of 3 runs: samples stamped with their arrival make a noisy velocity, and with it the predicted stop leaves the fence. The ground program therefore uses the mocap's own time stamps |
+| `indoor_check`, 4 tasks × 3 seeds | 12 of 12 flown, within their bounds, landed. RMS error: hover 2.2 cm; height step of 0.25 m 6.0 cm with 16–19 % overshoot; circle 6.2 cm while moving; figure-eight (3.0 × 1.5 m, two laps, 0.30 m of climb) 9.3 cm while moving, 16 cm at most |
+| `tests/t7_indoor_faults.py`, 24 cases | each ends as expected: mocap lost for 0.1 s is flown through, for longer it trips at 0.16 s; another body, a turning heading, a lost link up, down or both ways, commands not arriving (0.46 s), a pilot's takeover (nothing sent afterwards), handover refused for a wrong heading or place, for a gap in the link during the window, without thrust reports, or without a weighing that the law needs; LAND commands that get lost are repeated; a pilot's LOITER during a gap in the link is left alone; after a link lost for long BRAKE and LAND follow as soon as it is back; a law with too little thrust is caught 0.36 m above the floor |
+| `indoor_link`, figure-eight | 60 ms of delay each way does not change the error (9.2 cm RMS, as with 3 ms), but 1 of 3 runs was stopped: a lost attitude followed by one that came 60 ms later than usual made it older than the limit of 0.15 s. 30 ms with 15 ms of jitter and 5 % loss stops 3 of 3 runs in the same way, landing each time. The delay eats into the margin, jitter and loss use it up |
+| `indoor_latency`, figure-eight, true mocap delay 20 ms | reported 10 ms, 20 ms, 50 ms or nothing: 9.1, 9.4, 10.6 and 8.8 cm RMS, a wrong report matters little at this speed. Jitter of 10 ms on arrival trips in 3 of 3 runs: samples stamped with their arrival make a noisy velocity, and with it the predicted stop leaves the fence. The ground program therefore uses the mocap's own time stamps |
 
 **What the protections cannot do.** A push to 2 m/s in the middle of the room ends 1.9–2.1 m away, at or past the
 net: BRAKE needs that far to stop, whatever the ground program does. The stopping model assumes a working
 BRAKE with a valid position estimate on the FC. With the link lost both ways nothing can be commanded: the FC
-levels after `GUID_TIMEOUT` and drifts until the pilot takes over or the link returns.
+levels after `GUID_TIMEOUT` and drifts until the pilot takes over or the link returns; then BRAKE and LAND follow.
 
 ```bash
 python runner/run.py scenarios/indoor/t4_figure8.yaml --instance 0        # one task, ~1 min (real time)
 python runner/batch.py scenarios/batches/indoor_check.yaml               # 12 runs, ~1 min
 python runner/batch.py scenarios/batches/indoor_link.yaml                # 12 runs, ~1 min
-python tests/t7_indoor_faults.py                                          # 20 cases, ~1 min
+python tests/t7_indoor_faults.py                                          # 24 cases, ~1 min
 python tests/test_unit_ground.py                                          # no SITL: the loop, the link, the fence
 python tests/test_unit_observability.py                                   # no SITL: what reaches a law
 python analysis/report.py indoor_check indoor_link                        # results/report/indoor_check/report.html
+```
+
+The ground program for the real vehicle (`ground/README.md`) on a simulated flight, in three terminals:
+
+```bash
+python runner/run.py scenarios/indoor/t4_figure8.yaml --instance 0       # flies by itself
+python -m ground.bridge_sitl --instance 0                                # SITL's second port -> MAVLink and mocap over UDP
+python -m ground shadow --telemetry --fc udpin:127.0.0.1:14550
 ```
 
 ## Scenarios and batches (M3)
@@ -368,7 +394,8 @@ as before (`tests/test_unit_sweep.py` checks the run ids of the batches flown so
 `runner/batch.py` flies the runs on N parallel SITL instances, one process per instance, longest run
 first. It writes `results/<batch>/runs.csv` (one row per run), `summary.csv`/`summary.md` (one row per
 sweep point with the seeds pooled), `early.csv` and `batch.json`. Code and firmware hashes are taken
-once at batch start.
+once at batch start. `plan.json`, written before the first flight, lists every planned run with its scenario, so a
+report over a batch that was stopped says what is missing.
 
 **Three verdicts per run**, kept apart:
 
