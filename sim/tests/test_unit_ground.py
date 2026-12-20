@@ -307,7 +307,7 @@ def test_a_slow_law_and_a_stall_at_the_end_are_no_completion():
     real = (gl.ground_ms, gl.mav.send_attitude_target)
     sent = []
     try:
-        def fly(step_ms, duration=2.0, stall=None, wait=None):
+        def fly(step_ms, duration=2.0, stall=None, wait=None, age=20.0):
             link = FakeLink()
             link.drain = link.heartbeat = link.timesync = lambda *a: None
             gl.ground_ms, gl.mav.send_attitude_target = (lambda: link.now), (lambda *a: sent.append(a[1:5]))
@@ -315,7 +315,7 @@ def test_a_slow_law_and_a_stall_at_the_end_are_no_completion():
             def tick(now):
                 t = now - 1000.0
                 link.now += stall[1] if stall and t >= stall[0] and not done.append(1) and len(done) == 1 else step_ms
-                return SimpleNamespace(row={"att_age_ms": 20.0, "reason": "", "fault": False}, reason=None, owner_mode=None,
+                return SimpleNamespace(row={"att_age_ms": age, "reason": "", "fault": False}, reason=None, owner_mode=None,
                                        cmd=Command(0, 0, 0, 0.5), yaw_fc=0.0, thrust=0.5)
             done = []
             link.tel.clock.on_stamp(0.0, 1000.0)
@@ -326,6 +326,8 @@ def test_a_slow_law_and_a_stall_at_the_end_are_no_completion():
             return gl.GroundLoop(link, pipe, log=lambda s: None).run(duration)
         sent.clear()
         assert fly(1.0).end_reason == "duration" and len(sent) == 101
+        r = fly(1.0, age=149.7)                                        # the link's fault, not that of a law which took 1 ms
+        assert r.trip == "attitude stale: 0.151 s old (limit 0.15 s)" and labels.trip_kind(r.trip) != "fault", r.trip
         sent.clear()
         r = fly(250.0)
         assert r.trip == "controller fault: the step took 250 ms"

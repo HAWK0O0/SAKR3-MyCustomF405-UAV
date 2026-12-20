@@ -88,8 +88,9 @@ class GroundLoop:
             row.update(late_ms=late, dropped=dropping, wall_s=t)
             took = ground_ms() - now
             if tk.reason is None and row["att_age_ms"] + took > att_lim * 1e3:       # what it computed from is too old by now
-                tk.reason = row["reason"] = f"controller fault: the step took {took:.0f} ms"
-                row["fault"] = True
+                row["fault"] = took > self.period                # otherwise the link's fault: it was about to be too old
+                tk.reason = row["reason"] = f"controller fault: the step took {took:.0f} ms" if row["fault"] else \
+                    f"attitude stale: {(row['att_age_ms'] + took) / 1e3:.3f} s old (limit {att_lim:g} s)"
             if tk.reason is None and not dropping:
                 mav.send_attitude_target(link.m, tk.cmd.roll, tk.cmd.pitch, tk.yaw_fc, tk.thrust,
                                          int(tel.clock.to_fc(now)) % (1 << 32))
