@@ -71,6 +71,7 @@ from client.trajectory import Trajectory, trajectory_schedule  # noqa: E402
 from runner import manifest as mf  # noqa: E402
 from runner.disturbance import GustProfile, gust_hook, push_params  # noqa: E402
 from runner.ground_run import GroundFlight, HandoverRefused  # noqa: E402
+from runner.weighing import weigh  # noqa: E402
 from runner.mocap_sim import SitlMocapStream  # noqa: E402
 from runner.pilot import Pilot  # noqa: E402
 from runner.scenario import load_scenario, scenario_hash  # noqa: E402
@@ -116,6 +117,22 @@ def _event_hook(m, events, applied: list, log, yaw: float = 0.0, derate: float =
             applied.append({**ev, "t_applied": t, "params_sent": params})
             log(f"event at t={t:.2f}: {ev}")
     return hook
+
+
+HOVER_SOURCE = {"fc_out": "ATTITUDE_TARGET.thrust in the hover before handover (client/hover.py)",
+                "fc": "parameter MOT_THST_HOVER"}
+
+
+def law_for(sc: dict, hover_fc: float, fc_out: dict, seed: int):
+    """The law of a run from what is known before the loop starts: the hover command and, if there is one, the
+    weighing. The only place a run builds its law, so every law gets the same. -> (law, info, hover)"""
+    c = sc["controller"]
+    hover = hover_prior(c["hover_thrust"], hover_fc, fc_out["mean"])
+    if hover is None:
+        raise HandoverRefused("handover refused: hover thrust estimate refused: " + ", ".join(fc_out["reasons"]))
+    weighed = weigh(sc["preflight"]["weighed_mass"], sc["vehicle"]["mass_kg"], seed)
+    law, info = make_law(c, hover, weighed, HOVER_SOURCE.get(c["hover_thrust"], "number set in the scenario"))
+    return law, info, hover
 
 
 def setpoint_fn(task: dict, origin, yaw: float):
@@ -217,17 +234,15 @@ def run_scenario(sc: dict, run_id: str, batch: str = "adhoc", instance: int = 0,
             def build(thrust):
                 nonlocal fc_out, hover, law_info
                 fc_out = {**thrust, "seconds": mc["align_window_s"]}
-                hover = hover_prior(sc["controller"]["hover_thrust"], hover_fc, fc_out["mean"])
-                law, law_info = make_law(sc["controller"], hover, sc["vehicle"]["mass_kg"])
+                law, law_info, hover = law_for(sc, hover_fc, fc_out, seed)
                 return law
             ho = gf.handover(m, lambda o, y: setpoint_fn(task, o, y), build)
             mstream, mstate = gf.stream, gf.mstate
             origin, yaw_ctl, yaw0, origin_ekf = ho["origin"], ho["yaw_ctl"], ho["yaw_fc"], ho["origin_ekf"]
             heading = {k: gf.h[k] for k in ("delta0_deg", "sd_deg", "n", "yaw_fc")}
         else:
-            fc_out = mav.fc_thrust(m)                  # measured in every run, so all runs hand over alike
-            hover = hover_prior(sc["controller"]["hover_thrust"], hover_fc, fc_out["mean"])
-            law, law_info = make_law(sc["controller"], hover, sc["vehicle"]["mass_kg"])
+            fc_out = mav.fc_thrust(m, cfg=sc["controller"]["hover_estimate"])     # in every run, so all runs
+            law, law_info, hover = law_for(sc, hover_fc, fc_out, seed)                # hand over alike
             origin = (lpn.x, lpn.y, lpn.z)
             yaw_ctl = yaw0
         if mocap and gf is None:                                      # law in mocap axes; origin and fence in the mocap frame

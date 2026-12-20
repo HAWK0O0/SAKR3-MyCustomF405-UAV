@@ -1,0 +1,19 @@
+# What the motion capture says about its latency against what the way really takes, on the indoor figure-eight:
+# the law's position is the last sample carried on over its supposed age, so a wrong claim is a position error
+# along the path. 20 ms real delay here, to make room for claims that are too small. Assumptions, not
+# measurements; the difference of the two on site is unknown until it is measured.
+name: indoor_latency
+description: indoor figure-eight, baseline law, reported against real mocap latency, 3 seeds
+base: ../indoor/t4_figure8.yaml
+workers: 12
+groups:
+  - label: claim
+    headline: traj_rms_m
+    set: {controller.args: {feedforward: true}, state_source.mocap.delay_s: 0.020}
+    points:
+      - {state_source.mocap.reported_latency_s: exact}
+      - {state_source.mocap.reported_latency_s: 0.010}
+      - {state_source.mocap.reported_latency_s: 0.050}
+      - {state_source.mocap.reported_latency_s: null}          # no claim, assumed_latency_s 0
+      - {state_source.mocap.reported_latency_s: 0.018, state_source.mocap.jitter_s: 0.010}
+    sweep: {run.seed: [1, 2, 3]}

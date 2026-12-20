@@ -40,6 +40,8 @@ def fly_outer_loop(run_name: str, instance: int, steps, duration: float, limits:
         lpn, yaw0 = fly_to_hover(m, alt, log)
         hover_fc = mav.get_param(m, "MOT_THST_HOVER")
         fc_out = mav.fc_thrust(m)
+        if not fc_out["ok"]:
+            raise RuntimeError(f"hover thrust estimate refused: {fc_out['reasons']}")
         hover = hover_prior("fc_out", hover_fc, fc_out["mean"])
         log(f"handover at alt {-lpn.z:.2f} m, FC thrust {fc_out['mean']:.4f} (sd {fc_out['sd']:.4f}, "
             f"n {fc_out['n']}), MOT_THST_HOVER={hover_fc:.4f}; law told {hover:.4f}")

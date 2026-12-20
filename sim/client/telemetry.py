@@ -70,6 +70,7 @@ class FcTelemetry:
         self.att: Attitude | None = None
         self.lpn: LocalPosition | None = None
         self.echo: Echo | None = None
+        self.echoes: deque = deque(maxlen=1000)                   # every target taken in, for the hover estimate
         self.mode: str | None = None
         self.armed = False
         self.mode_rx_ms: float | None = None
@@ -112,6 +113,7 @@ class FcTelemetry:
             self.clock.on_stamp(fc_ms, rx_ms)
             if self.clock.resets != resets:                       # the FC rebooted: what it said before is void
                 self.att = self.lpn = self.echo = None
+                self.echoes.clear()
             self.excess.append(rx_ms - self.clock.one_way.unwrap(fc_ms) - self.clock.one_way.offset)
             return getattr(self, "_" + kind.lower())(f, fc_ms, rx_ms)
         if kind == "HEARTBEAT":
@@ -158,6 +160,7 @@ class FcTelemetry:
         if not self._newer("ATTITUDE_TARGET", self.echo, fc_ms):
             return False
         self.echo = Echo(fc_ms, rx_ms, *quat_to_euler(f["q"]), float(f["thrust"]))
+        self.echoes.append(self.echo)
         return True
 
     # ------------------------------------------------------------------ views

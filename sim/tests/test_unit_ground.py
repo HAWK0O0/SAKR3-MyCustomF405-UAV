@@ -20,7 +20,6 @@ import numpy as np  # noqa: E402
 from client.clock import WRAP_MS, FcClock, OffsetFilter  # noqa: E402
 from client.controller import Command, PDPositionController, Setpoint, State  # noqa: E402
 from client.law_manager import LawManager  # noqa: E402
-from client.laws import make_law  # noqa: E402
 from client.pipeline import EchoMonitor, GroundPipeline, HandoverWindow, handover_problems  # noqa: E402
 from client.state_source import MocapSample, MocapState  # noqa: E402
 from client.supervisor import SafetyLimits, Supervisor, brake_stop_alt, brake_stop_point  # noqa: E402
@@ -207,7 +206,8 @@ def test_handover_window_and_its_refusals():
     assert "heading offset" in has(h, expect_deg=40.0)
     assert "planned handover point" in has(h, planned_xy=(1.0, 0.0))
     assert "leaves the fence" in has(h, margin={**margin, "fence_stop_m": -0.1})
-    assert "hover thrust" in has(window(echo=False))
+    assert "hover thrust estimate refused" in has(window(echo=False))
+    assert handover_problems(window(echo=False), mc, sup, **ok, need_thrust=False) == []     # not used, not needed
     assert "too few mocap samples" in has(window(Stream(stop_ms=-1e9)))
 
 
@@ -253,13 +253,15 @@ def test_frames_are_cut_and_the_channel_delays_and_drops():
     assert [msg_id(f) for f in fr] == [30, 0, 82]
     cfg = {"delay_s": 0.02, "jitter_s": 0.005, "drop_prob": 0.1, "burst_rate_hz": 0.0, "burst_mean_s": 0.1}
     ch = Channel(cfg, [(5.0, 6.0)], np.random.SeedSequence(3), 10.0, False)
-    assert ch.release(1.0, False, None) == 1.0 and ch.n == 0           # not started: passed on
-    before = [ch.release(0.01 * i, True, None) for i in range(2000)]   # sync window: delayed and dropped too
+    assert ch.release(1.0, None, None) == 1.0 and ch.n == 0            # not started: passed on
+    before = [ch.release(0.01 * i, 0.01 * i, None) for i in range(2000)]   # sync window: delayed and dropped too
     ok = [x for x in before if x is not None]
     assert 0.07 < 1 - len(ok) / 2000 < 0.13 and all(b >= a for a, b in zip(ok, ok[1:]))
     assert min(x - 0.01 * i for i, x in enumerate(before) if x is not None) >= 0.02
-    assert all(ch.release(30 + t, True, t) is None for t in (5.0, 5.5, 5.99))
-    assert any(ch.release(40 + t, True, t) is not None for t in (6.0, 6.1, 6.2))
+    assert all(ch.release(30 + t, 30 + t, t) is None for t in (5.0, 5.5, 5.99))
+    assert any(ch.release(40 + t, 40 + t, t) is not None for t in (6.0, 6.1, 6.2))
+    sy = Channel({**cfg, "drop_prob": 0.0}, [], np.random.SeedSequence(3), 10.0, False, [(2.0, 2.5)])
+    assert sy.release(1.0, 1.9, None) is not None and sy.release(1.1, 2.2, None) is None
 
 
 # ---------------------------------------------------------------- transmit guard and laws
@@ -305,26 +307,6 @@ def test_law_manager_switches_only_when_allowed_and_blends():
     assert mg.select("b")[0] and b.resets == 1
     th = [mg.step(None, None, 0.02).thrust for _ in range(8)]
     assert 0.4 <= th[0] < 0.6 and th == sorted(th) and th[-1] == 0.6 and mg.switches == [("a", "b")]
-
-
-def test_a_law_gets_the_mass_only_if_it_asks():
-    class Asks(PDPositionController):
-        WANTS = ("mass_kg",)
-
-        def __init__(self, hover_thrust, *a, mass_kg=None, **k):
-            super().__init__(hover_thrust, *a, **k)
-            self.mass = mass_kg
-
-    class AsksTooMuch(PDPositionController):
-        WANTS = ("derate",)
-    mod = sys.modules[__name__]
-    mod.Asks, mod.AsksTooMuch = Asks, AsksTooMuch
-    law, info = make_law({"law": f"{__name__}:Asks"}, 0.5, 1.31)
-    assert law.mass == 1.31 and info["wants"] == ["mass_kg"] and info["args"] == {"mass_kg": 1.31}
-    raises(ValueError, make_law, {"law": f"{__name__}:Asks"}, 0.5, text="weighed mass")
-    raises(ValueError, make_law, {"law": f"{__name__}:AsksTooMuch"}, 0.5, 1.3, text="asks for")
-    _, info = make_law({"law": "pd"}, 0.5, 1.31)
-    assert info["args"] == {} and info["wants"] == []
 
 
 if __name__ == "__main__":

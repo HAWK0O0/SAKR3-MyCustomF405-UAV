@@ -10,6 +10,8 @@ import time
 
 from pymavlink import mavutil
 
+from .hover import estimate_hover
+
 M = mavutil.mavlink
 
 
@@ -145,17 +147,20 @@ def wait_hover(m, alt: float, settle_s: float = 3.0, timeout: float = 60):
     raise TimeoutError(f"never settled at {alt} m")
 
 
-def fc_thrust(m, seconds: float = 1.0, hz: float = 20, timeout: float = 10) -> dict:
-    """The collective thrust the FC is using, averaged over the next `seconds` of FC time.
+def fc_thrust(m, seconds: float = 1.0, hz: float = 20, timeout: float = 10, cfg: dict | None = None) -> dict:
+    """The collective thrust the FC is using over the next `seconds` of FC time: client/hover.py on the FC's
+    clock (a direct link). Targets already waiting in the buffer are discarded first. cfg: its thresholds.
 
     ATTITUDE_TARGET.thrust is ArduCopter's attitude-controller throttle input (CTUN.ThI), in the thrust
     domain MOT_THST_HOVER is in. Called in a steady hover (after wait_hover) it is the hover thrust the FC
     actually needs now, whether or not it has learned MOT_THST_HOVER yet. In results/suite_core it was
     within 0.0006 of the output CTUN.ThO with a 1 s scatter of 0.0012 at most. timeout is wall time.
-    Returns {"mean", "sd", "n", "seconds"}.
+    Returns estimate_hover()'s record and "seconds"; its mean is None if the samples do not support one.
     """
     set_message_rate(m, M.MAVLINK_MSG_ID_ATTITUDE_TARGET, hz)
-    t0, first, vals = time.time(), None, []
+    while m.recv_match(type="ATTITUDE_TARGET", blocking=False) is not None:
+        pass
+    t0, first, got = time.time(), None, []
     while time.time() - t0 < timeout:
         msg = m.recv_match(type="ATTITUDE_TARGET", blocking=True, timeout=1)
         if msg is None:
@@ -164,14 +169,10 @@ def fc_thrust(m, seconds: float = 1.0, hz: float = 20, timeout: float = 10) -> d
             first = msg.time_boot_ms
         if (msg.time_boot_ms - first) / 1e3 >= seconds:
             break
-        vals.append(msg.thrust)
+        got.append((msg.time_boot_ms, msg.time_boot_ms, msg.time_boot_ms, msg.thrust))
     else:
         raise TimeoutError(f"no {seconds} s of ATTITUDE_TARGET within {timeout} s")
-    if len(vals) < 3 or not (0 < min(vals) and max(vals) < 1):
-        raise RuntimeError(f"FC thrust samples unusable: {vals}")
-    mean = sum(vals) / len(vals)
-    sd = math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals))
-    return {"mean": mean, "sd": sd, "n": len(vals), "seconds": seconds}
+    return {**estimate_hover(got, first, first + seconds * 1e3, hz, cfg), "seconds": seconds}
 
 
 def land_and_wait(m, timeout: float = 60) -> bool:

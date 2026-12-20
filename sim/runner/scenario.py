@@ -33,6 +33,7 @@ import yaml
 SIM = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM))
 from client.laws import PRIORS  # noqa: E402
+from runner.weighing import check as check_weighing  # noqa: E402
 DEFAULTS = SIM / "scenarios/defaults.yaml"
 FREE_FORM = {"environment.params", "controller.args", "pass"}
 SHORT = {"run.seed": "s", "run.speedup": "x", "vehicle.mass_kg": "m", "vehicle.derate": "d",
@@ -127,6 +128,9 @@ def validate(sc: dict) -> dict:
         f"controller.hover_thrust: one of {PRIORS} or 0..1"
     assert (SIM / f"params/sensors_{sc['environment']['sensors']}.parm").exists(), \
         f"no params/sensors_{sc['environment']['sensors']}.parm"
+    from client.hover import check_config
+    check_config(sc["controller"]["hover_estimate"])
+    check_weighing(sc["preflight"]["weighed_mass"])
     _validate_state_source(sc)
     _validate_loop(sc)
     return sc
@@ -168,6 +172,9 @@ def _validate_loop(sc: dict) -> None:
     dur = sc["task"]["duration_s"]
     assert all(len(o) == 3 and 0 <= o[0] < dur and o[1] > 0 and o[2] in ("up", "down", "both")
                for o in link["outages"]), "link.outages: [[t_s within duration, dur_s > 0, up | down | both], ...]"
+    assert all(len(o) == 3 and o[0] >= 0 and o[1] > 0 and o[2] in ("up", "down", "both")
+               for o in link["sync_outages"]), "link.sync_outages: [[t_s >= 0, dur_s > 0, up | down | both], ...]"
+    assert all(isinstance(i, int) for i in link["block_up"]), "link.block_up: message ids"
     mc, mocap = sc["state_source"]["mocap"], sc["state_source"]["type"] == "mocap"
     if lo["clock"] == "ground":
         assert mocap, "loop.clock ground needs state_source.type mocap"
@@ -177,7 +184,7 @@ def _validate_loop(sc: dict) -> None:
             "safety.att_timeout_s must exceed link.up.delay_s + 2 steps (every run would trip)"
     else:
         assert link["type"] == "direct", "link.type emulated needs loop.clock ground"
-        assert mc["jitter_s"] == 0 and mc["reported_latency_s"] is None and safety["echo_timeout_s"] is None, \
+        assert mc["jitter_s"] == 0 and mc["reported_latency_s"] == "exact" and safety["echo_timeout_s"] is None, \
             "state_source.mocap.jitter_s / reported_latency_s and safety.echo_timeout_s need loop.clock ground"
     if safety["fence_type"] == "rect":
         assert mocap, "safety.fence_type rect is fixed in the mocap frame: state_source.type mocap"
@@ -206,8 +213,10 @@ def _validate_state_source(sc: dict) -> None:
         "state_source.mocap: yaw_err_t_s >= 0, extrapolate / align_heading true or false"
     assert min(mc["align_window_s"], mc["align_sd_max_deg"], mc["offset_tol_deg"]) > 0, \
         "state_source.mocap: align_window_s, align_sd_max_deg, offset_tol_deg > 0"
-    assert mc["jitter_s"] >= 0 and (mc["reported_latency_s"] is None or mc["reported_latency_s"] >= 0), \
-        "state_source.mocap: jitter_s >= 0, reported_latency_s null or >= 0"
+    rep = mc["reported_latency_s"]
+    assert mc["jitter_s"] >= 0 and mc["assumed_latency_s"] >= 0 and (
+        rep in (None, "exact") or (isinstance(rep, (int, float)) and not isinstance(rep, bool) and rep >= 0)), \
+        "state_source.mocap: jitter_s, assumed_latency_s >= 0, reported_latency_s a number >= 0, null or exact"
     assert mc["max_jump_m"] is None or mc["max_jump_m"] > 0, "state_source.mocap.max_jump_m: null or > 0"
     assert len(mc["home_xyz_m"]) == 3 and all(len(j) == 5 and 0 <= j[0] < dur and j[1] > 0 for j in mc["jumps"]), \
         "state_source.mocap: home_xyz_m [x, y, height], jumps [[t_s within duration, dur_s > 0, dx, dy, dz], ...]"
@@ -300,6 +309,10 @@ def expand_batch(path: str | Path, overrides: dict | None = None) -> tuple[dict,
         clash = {k for p in points for k in p} & (set(keys) | set(fixed))
         if clash:
             raise ValueError(f"group {label!r}: {sorted(clash)} both in points and in set / sweep")
+        if any(k.startswith("controller.args") for p in points for k in p) and \
+                any(k.startswith("vehicle.") for p in points for k in p):
+            raise ValueError(f"group {label!r}: points set controller.args together with the vehicle. Design "
+                             "constants are the same for every vehicle; sweep them separately")
         for extra, combo in itertools.product(points, itertools.product(*(sweep[k] for k in keys))):
             point = {**extra, **dict(zip(keys, combo))}
             for rep in range(repeats):

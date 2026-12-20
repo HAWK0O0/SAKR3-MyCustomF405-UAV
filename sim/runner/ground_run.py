@@ -76,7 +76,7 @@ class GroundFlight:
             self.link.timesync(0.05)
             self.link.pump_until(t)
             self.mstate.step(ground_ms())
-        win = HandoverWindow(tel, self.mstate)
+        win = HandoverWindow(tel, self.mstate, hover_cfg=sc["controller"]["hover_estimate"], echo_hz=rate)
         for _ in range(max(2, int(mc["align_window_s"] * rate))):
             t += period
             self.link.timesync(0.05)
@@ -94,7 +94,8 @@ class GroundFlight:
         self.margin = self.sup.reference_margin(sp_fn, dur)
         why = handover_problems(h, mc, self.sup, expect_deg=expect, planned_xy=sc["task"]["handover_xy_m"],
                                 tol_m=sc["task"]["handover_tol_m"],
-                                margin=self.margin if sc["safety"]["fence_type"] == "rect" else None)
+                                margin=self.margin if sc["safety"]["fence_type"] == "rect" else None,
+                                need_thrust=sc["controller"]["hover_thrust"] == "fc_out")
         self.log(f"mocap: delta0 {h['delta0_deg']:+.2f} deg (sd {h['sd_deg']:.2f}, {h['n']} pairs); clock offset "
                  f"known to {h['clock']['uncertainty_ms']:.1f} ms" + (f"; refused: {'; '.join(why)}" if why else ""))
         if why:

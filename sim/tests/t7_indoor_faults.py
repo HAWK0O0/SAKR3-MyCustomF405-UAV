@@ -47,6 +47,17 @@ CASES = {
     "heading_wrong": ("t1_hover", {MC + "offset_expect_deg": 40.0}, "error", "handover refused: heading offset"),
     "wrong_place": ("t1_hover", {MC + "home_xyz_m": [0.9, 0.0, -0.1]}, "error",
                     "handover refused: .* from the planned handover point"),
+    # handover over the link: losses and delays from the clock sync on
+    "handover_poor_link": ("t1_hover", {"link.up": {"delay_s": 0.03, "jitter_s": 0.008, "drop_prob": 0.10},
+                                        "link.down": {"delay_s": 0.03, "jitter_s": 0.008, "drop_prob": 0.10}}, "ok", ""),
+    "handover_gap": ("t1_hover", {"link.sync_outages": [[2.3, 0.4, "up"]]}, "error",
+                     "handover refused: .*hover thrust estimate refused: .*without a sample"),
+    "handover_no_target": ("t1_hover", {"link.block_up": [83]}, "error",
+                           "handover refused: hover thrust estimate refused: 0 usable samples"),
+    "no_weighing": ("t1_hover", {"controller.law": "tests.test_unit_observability:NeedsMass"}, "error",
+                    "there is no weighing"),
+    "wrong_latency_claim": ("t3_circle", {MC + "reported_latency_s": 0.040}, "ok", ""),
+    "no_latency_claim": ("t3_circle", {MC + "reported_latency_s": None}, "ok", ""),
     "link_up_lost": ("t3_circle", {"link.outages": [[8.0, 1.0, "up"]]}, "trip", "attitude stale"),
     "link_down_lost": ("t3_circle", {"link.outages": [[8.0, 1.5, "down"]]}, "trip", "commands not arriving"),
     "link_lost": ("t3_circle", {"link.outages": [[8.0, 2.5, "both"]]}, "trip", "attitude stale"),
@@ -114,7 +125,7 @@ def fly(job) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="*")
-    ap.add_argument("--workers", type=int, default=14)
+    ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--base-instance", type=int, default=40)
     a = ap.parse_args()
     names = [n for n in CASES if fnmatch.fnmatch(n, a.only)]

@@ -71,6 +71,7 @@ class PDGains:
 
 class PDPositionController:
     """Position PD (+ slow altitude integrator) -> desired specific force -> attitude + thrust."""
+    CONSTANTS = ("gains", "max_tilt_deg", "thrust_limits", "feedforward")     # what controller.args may set
 
     def __init__(self, hover_thrust: float, gains: PDGains | None = None, max_tilt_deg: float = 20.0,
                  thrust_limits: tuple[float, float] = (0.1, 0.9), feedforward: bool = True):

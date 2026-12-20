@@ -20,11 +20,12 @@ from __future__ import annotations
 import math
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from .controller import Command, State
+from .hover import check_config, estimate_hover
 from .state_source import MocapState, circular_stats, wrap_pi
 from .supervisor import Supervisor
 from .telemetry import FcTelemetry
@@ -141,7 +142,7 @@ class GroundPipeline:
             reason = reason or sup.check(s, sp)
             c0 = time.perf_counter()
             try:
-                cmd = self.law.step(s, sp, dt)
+                cmd = self.law.step(replace(s), replace(sp), dt)       # copies: what a law does to them stays there
                 fault = sup.command_fault(cmd)
             except Exception as e:                # noqa: BLE001 - the law failed: never sent, trips this step
                 fault = f"controller fault: {e!r}"
@@ -183,21 +184,26 @@ class GroundPipeline:
 
 class HandoverWindow:
     """What has to be known before the law may take over, gathered over a steady hover: the heading offset
-    between FC and mocap, the thrust the FC is using (the law's hover prior), how still the vehicle is and
-    how old the data are. tick() at the control rate, then result()."""
+    between FC and mocap, the hover command (client/hover.py, from the targets of this window only), how still
+    the vehicle is and how old the data are. tick() at the control rate, then result().
 
-    def __init__(self, tel: FcTelemetry, state: MocapState, max_rate: float = 0.2):
+    hover_cfg: thresholds of the hover estimate; echo_hz: the rate ATTITUDE_TARGET was asked for."""
+
+    def __init__(self, tel: FcTelemetry, state: MocapState, max_rate: float = 0.2, hover_cfg: dict | None = None,
+                 echo_hz: float = 50.0):
         self.tel, self.state, self.max_rate = tel, state, max_rate
+        self.hover_cfg, self.echo_hz = check_config(hover_cfg or {}), echo_hz
+        self.t0_ms = self.t1_ms = None
+        self.modes = len(tel.mode_changes)
         self.pairs: list[float] = []
-        self.thrust: list[float] = []
         self.pos: list[tuple] = []
         self.att_age: list[float] = []
         self.mc_age: list[float] = []
-        self._echo_rx = None
         self.reading = None
 
     def tick(self, now_ms: float) -> None:
         tel = self.tel
+        self.t0_ms, self.t1_ms = now_ms if self.t0_ms is None else self.t0_ms, now_ms
         rd = self.reading = self.state.step(now_ms)
         self.att_age.append(tel.age_ms(tel.att, now_ms))
         self.mc_age.append(rd.age_s * 1e3)
@@ -205,17 +211,20 @@ class HandoverWindow:
             self.pos.append(rd.raw_pos)
             if tel.att is not None and abs(tel.att.rate[2]) < self.max_rate:
                 self.pairs.append(wrap_pi(tel.att.yaw - rd.yaw))
-        if tel.echo is not None and tel.echo.rx_ms != self._echo_rx:
-            self._echo_rx = tel.echo.rx_ms
-            self.thrust.append(tel.echo.thrust)
+
+    def hover(self) -> dict:
+        if self.t0_ms is None:
+            return estimate_hover([], 0.0, 0.0, self.echo_hz, self.hover_cfg)
+        to_ground = self.tel.clock.to_ground
+        return estimate_hover([(e.fc_ms, to_ground(e.fc_ms), e.rx_ms, e.thrust) for e in self.tel.echoes],
+                              self.t0_ms, self.t1_ms, self.echo_hz, self.hover_cfg)
 
     def result(self) -> dict:
         delta, sd = circular_stats(self.pairs)
-        th, rd, n = np.asarray(self.thrust, float), self.reading, len(self.pos)
+        rd, n = self.reading, len(self.pos)
         p = np.asarray(self.pos, float).reshape(-1, 3)
         return {"delta0_deg": math.degrees(delta), "sd_deg": sd, "n": len(self.pairs), "n_ticks": len(self.mc_age),
-                "fc_thrust": {"mean": float(th.mean()) if len(th) else None,
-                              "sd": float(th.std()) if len(th) else None, "n": int(len(th))},
+                "fc_thrust": self.hover(),
                 "pos_mean": p.mean(0).tolist() if n else None,
                 "pos_spread_m": float(np.linalg.norm(p - p.mean(0), axis=1).max()) if n else None,
                 "pos": None if rd is None or rd.pos is None else list(rd.pos),
@@ -224,19 +233,25 @@ class HandoverWindow:
                 "mocap_age_ms": self.mc_age[-1] if self.mc_age else None,
                 "att_age_max_ms": max(self.att_age) if self.att_age else None,
                 "yaw_fc": self.tel.att.yaw if self.tel.att else None, "fc_mode": self.tel.mode,
+                "mode_changed": len(self.tel.mode_changes) > self.modes,
                 "clock": self.tel.clock.status()}
 
 
 def handover_problems(h: dict, mc: dict, sup: Supervisor, *, expect_deg: float | None = None,
                       planned_xy=None, tol_m: float | None = None, margin: dict | None = None,
-                      max_speed_ms: float = 0.3) -> list[str]:
+                      max_speed_ms: float = 0.3, need_thrust: bool = True) -> list[str]:
     """Why the law must not take over now, [] if nothing speaks against it.
 
     h: HandoverWindow.result(); mc: state_source.mocap settings; planned_xy / tol_m: where the vehicle
-    should be; margin: Supervisor.reference_margin() of the task from the measured position."""
+    should be; margin: Supervisor.reference_margin() of the task from the measured position; need_thrust: the law
+    is told the hover command measured here (controller.hover_thrust fc_out)."""
     lim, out = sup.lim, []
     if h["mocap_fault"]:
         out.append(f"mocap fault: {h['mocap_fault']}")
+    if h["mode_changed"]:
+        out.append(f"the FC changed its mode during the window (now {h['fc_mode']})")
+    if need_thrust and not h["fc_thrust"]["ok"]:
+        out.append("hover thrust estimate refused: " + ", ".join(h["fc_thrust"]["reasons"]))
     if h["pos"] is None or h["n"] < 0.5 * h["n_ticks"] * min(1.0, mc["rate_hz"] * mc["align_window_s"]
                                                               / max(h["n_ticks"], 1)):
         out.append(f"too few mocap samples ({h['n']} pairs in {h['n_ticks']} steps)")
@@ -266,7 +281,4 @@ def handover_problems(h: dict, mc: dict, sup: Supervisor, *, expect_deg: float |
         if margin["alt_m"] < 0 or (lim.alt_stop_check and margin["alt_stop_m"] < 0):
             out.append(f"the task leaves the height limits from here: margin {margin['alt_m']:.2f} m, "
                        f"with braking {margin['alt_stop_m']:.2f} m")
-    th = h["fc_thrust"]
-    if not th["n"] or not 0.05 < th["mean"] < 0.95:
-        out.append("no usable hover thrust from the FC (ATTITUDE_TARGET)")
     return out

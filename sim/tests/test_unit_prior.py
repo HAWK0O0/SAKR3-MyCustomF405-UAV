@@ -26,12 +26,15 @@ TASK = SIM / "scenarios/tasks/steps.yaml"
 class FakeFC:
     """Sends ATTITUDE_TARGET every 50 ms of FC time; records the message-interval requests."""
 
-    def __init__(self, thrusts, t0_ms=10_000):
+    def __init__(self, thrusts, t0_ms=10_000, waiting=()):
+        self.waiting = list(waiting)
         self.thrusts, self.t, self.i, self.rates = list(thrusts), t0_ms, 0, []
         self.target_system = self.target_component = 1
         self.mav = SimpleNamespace(command_long_send=lambda *a: self.rates.append(a[4:6]))
 
     def recv_match(self, type=None, blocking=True, timeout=None):
+        if not blocking:                                        # nothing is waiting in the buffer
+            return None if not self.waiting else SimpleNamespace(time_boot_ms=1, thrust=self.waiting.pop())
         if self.i >= len(self.thrusts):
             return None
         msg = SimpleNamespace(time_boot_ms=self.t, thrust=self.thrusts[self.i])
@@ -65,7 +68,7 @@ def _task() -> dict:
 
 
 def test_fc_thrust_averages_one_second_of_fc_time():
-    fc = FakeFC([0.56] * 10 + [0.57] * 10 + [0.9] * 5)       # samples 0-19 inside the second, 20 ends it
+    fc = FakeFC([0.56] * 10 + [0.57] * 10 + [0.9] * 5, waiting=[0.8, 0.8])   # samples 0-19 inside the second
     r = mav.fc_thrust(fc, seconds=1.0, hz=20)
     assert r["n"] == 20 and abs(r["mean"] - 0.565) < 1e-9 and abs(r["sd"] - 0.005) < 1e-9
     assert fc.rates == [(mav.M.MAVLINK_MSG_ID_ATTITUDE_TARGET, 50_000)]
@@ -73,12 +76,13 @@ def test_fc_thrust_averages_one_second_of_fc_time():
 
 
 def test_fc_thrust_refuses_bad_data():
-    for thrusts, err in (([0.56] * 3, TimeoutError), ([0.0] * 30, RuntimeError)):
-        try:
-            mav.fc_thrust(FakeFC(thrusts), timeout=0.2)
-        except err:
-            continue
-        raise AssertionError(f"no {err.__name__} for {thrusts[:3]}")
+    try:
+        mav.fc_thrust(FakeFC([0.56] * 3), timeout=0.2)
+        raise AssertionError("no TimeoutError")
+    except TimeoutError:
+        pass
+    r = mav.fc_thrust(FakeFC([0.0] * 30), timeout=0.2)
+    assert not r["ok"] and r["mean"] is None and r["rejected"]["invalid"] == 20
 
 
 def test_labels_name_the_source():

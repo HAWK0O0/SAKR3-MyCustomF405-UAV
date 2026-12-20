@@ -293,8 +293,11 @@ class GroundSitlMocapStream(SitlMocapStream):
 
     A sample is received at  capture + delay_s + jitter (exponential, mean jitter_s), never before an
     earlier one, and is stamped like the real receiver does it: receive time minus the latency the system
-    reports. reported_latency_s: null = the true delay_s; a number = what the system claims, so that a wrong
-    claim can be tested. The jitter is never part of the claim: it makes the sample look younger than it is.
+    reports. What it reports (reported_latency_s) and what the way takes (delay_s, jitter_s) are two things:
+      a number   the system's claim, right or wrong
+      null       it reports nothing: the receiver subtracts its own assumption, assumed_latency_s
+      exact      the claim is the true delay_s, an idealisation only a simulation can have
+    The jitter is never part of the claim: it makes the sample look younger than it is.
 
     Start it at loop speed 1, shortly before handover: the ground clock is real time."""
 
@@ -309,7 +312,7 @@ class GroundSitlMocapStream(SitlMocapStream):
         self.rng_jit = np.random.default_rng(np.random.SeedSequence([int(seed), MOCAP_SEED_TAG, 1]))
         self.jitter_ms = cfg["jitter_s"] * 1e3
         rep = cfg["reported_latency_s"]
-        self.reported_ms = self.delay_ms if rep is None else rep * 1e3
+        self.reported_ms = self.delay_ms if rep == "exact" else 1e3 * (cfg["assumed_latency_s"] if rep is None else rep)
         self._last_rx = -math.inf
         self._queue: deque = deque()                          # (rx ground ms, MocapSample on the ground clock)
 

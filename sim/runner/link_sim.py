@@ -9,6 +9,8 @@ direction with its own delay, jitter and loss, like a serial port behind a Wi-Fi
   delay_s     fixed part                  jitter_s    mean of an exponential part added per frame
   drop_prob   frames lost independently   burst_rate_hz, burst_mean_s    losses in bursts (Poisson / exponential)
   outages     [[t_s, dur_s, up | down | both], ...] in outer-loop time: frames sent in it are lost
+  sync_outages   the same, counted from begin(): losses during clock sync and handover
+  block_up    ids of telemetry messages that never arrive (a bridge that filters them)
   reorder     false: a frame never overtakes an earlier one (serial port, one socket); true: it may.
               With false one late frame holds up everything behind it, so the delays that result are larger
               than delay_s and jitter_s alone suggest; link.csv and the manifest have them as they were
@@ -87,22 +89,24 @@ def burst_intervals(cfg: dict, rng, duration_s: float) -> list[tuple[float, floa
 class Channel:
     """One direction: decides for each frame when it comes out, or that it does not."""
 
-    def __init__(self, cfg: dict, outages, seed_seq, duration_s: float, reorder: bool):
+    def __init__(self, cfg: dict, outages, seed_seq, duration_s: float, reorder: bool, sync_outages=()):
         a, b = seed_seq.spawn(2)
+        self.lost_sync = list(sync_outages)
         self.cfg, self.rng, self.reorder = cfg, np.random.default_rng(a), reorder
         self.lost = sorted(burst_intervals(cfg, np.random.default_rng(b), duration_s) + list(outages))
         self.last_out = -math.inf
         self.n = self.dropped = 0
 
-    def release(self, now: float, on: bool, t_loop: float | None) -> float | None:
-        """now: arrival [s]; on: the link is emulated; t_loop: outer-loop time, None before its start.
-        -> release time, None = lost."""
-        if not on:
+    def release(self, now: float, t_sync: float | None, t_loop: float | None) -> float | None:
+        """now: arrival [s]; t_sync: time since begin(), None before it: passed on unchanged; t_loop: outer-loop
+        time, None before its start. -> release time, None = lost."""
+        if t_sync is None:
             return now
         c = self.cfg
         self.n += 1
         u, j = self.rng.random(), self.rng.exponential(1.0)
-        if u < c["drop_prob"] or (t_loop is not None and any(a <= t_loop < b for a, b in self.lost)):
+        if (u < c["drop_prob"] or any(a <= t_sync < b for a, b in self.lost_sync)
+                or (t_loop is not None and any(a <= t_loop < b for a, b in self.lost))):
             self.dropped += 1
             return None
         out = now + c["delay_s"] + c["jitter_s"] * j
@@ -129,13 +133,15 @@ def _serve(cfg: dict, seed: int, duration_s: float, listen: int, target: int, ct
     ss = np.random.SeedSequence([int(seed), LINK_SEED_TAG]).spawn(2)
     ch = {}
     for d, q in zip(DIRS, ss):
-        outs = [(float(o[0]), float(o[0]) + float(o[1])) for o in cfg["outages"] if o[2] in (d, "both")]
-        ch[d] = Channel(cfg[d], outs, q, duration_s, cfg["reorder"])
+        outs, sync = ([(float(o[0]), float(o[0]) + float(o[1])) for o in cfg[k] if o[2] in (d, "both")]
+                      for k in ("outages", "sync_outages"))
+        ch[d] = Channel(cfg[d], outs, q, duration_s, cfg["reorder"], sync)
+    block = {"up": set(cfg["block_up"]), "down": set()}
     src = {"up": fc, "down": cli}
     dst = {"up": cli, "down": fc}
     buf = {d: bytearray() for d in DIRS}
     heap: list = []                                  # (release, n, direction, frame)
-    count, on, t0, log, running = 0, False, None, [], True
+    count, t_on, t0, log, running = 0, None, None, [], True
     while running:
         now = time.monotonic()
         while heap and heap[0][0] <= now:
@@ -153,9 +159,9 @@ def _serve(cfg: dict, seed: int, duration_s: float, listen: int, target: int, ct
             except EOFError:
                 break
             if cmd[0] == "begin":
-                on = True
+                t_on = time.monotonic()
             elif cmd[0] == "activate":
-                on, t0 = True, cmd[1]
+                t_on, t0 = t_on or time.monotonic(), cmd[1]
             elif cmd[0] == "stop":
                 break
         for d in DIRS:
@@ -172,8 +178,11 @@ def _serve(cfg: dict, seed: int, duration_s: float, listen: int, target: int, ct
             buf[d] += data
             for fr in split_frames(buf[d]):
                 tl = None if t0 is None or now < t0 else now - t0
-                out = now if msg_id(fr) == PARAM_SET else ch[d].release(now, on, tl)
-                if on and log_path:
+                ts = None if t_on is None else now - t_on
+                out = now if msg_id(fr) == PARAM_SET else ch[d].release(now, ts, tl)
+                if ts is not None and msg_id(fr) in block[d]:
+                    out = None
+                if ts is not None and log_path:
                     log.append((d, "" if tl is None else round(tl, 5), msg_id(fr), None if out is None else round((out - now) * 1e3, 3)))
                 if out is not None:
                     count += 1
