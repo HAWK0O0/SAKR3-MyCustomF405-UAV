@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from .clock import FcClock
 
 KINDS = ("ATTITUDE", "LOCAL_POSITION_NED", "ATTITUDE_TARGET", "HEARTBEAT", "STATUSTEXT", "SYS_STATUS", "TIMESYNC")
+SEQ_LATE = 32                    # a sequence number at most this far back is an old packet, not a gap of 224 and more
 STAMPED = ("ATTITUDE", "LOCAL_POSITION_NED", "ATTITUDE_TARGET")
 FIELDS = {                                                        # what is kept (and recorded) of each kind
     "ATTITUDE": ("time_boot_ms", "roll", "pitch", "yaw", "rollspeed", "pitchspeed", "yawspeed"),
@@ -82,23 +83,35 @@ class FcTelemetry:
         self.stale: dict[str, int] = defaultdict(int)             # out of order or repeated, not used
         self.bad = 0                                              # non-finite attitude / position
         self._seq: dict[tuple, int] = {}
+        self._seq_rx: dict[tuple, tuple] = {}                     # first and newest receive time, messages sent between
         self.seq_seen = self.seq_lost = 0
         self.excess = deque(maxlen=history)                       # one-way delay above its minimum [ms]
         self.gaps: dict[str, float] = {}                          # longest gap between arrivals [ms]
         self._rx: dict[str, float] = {}
 
     # ------------------------------------------------------------------ input
-    def on_seq(self, sender: tuple, seq: int) -> None:
-        """MAVLink sequence number (0..255) of any message of this sender."""
-        last = self._seq.get(sender)
-        self._seq[sender] = seq
+    def on_seq(self, sender: tuple, seq: int, rx_ms: float | None = None) -> None:
+        """MAVLink sequence number (0..255) of any message of this sender. rx_ms: its receive time, to tell an
+        outage of more than 256 messages, after which the number has gone round, from a short one."""
         self.seq_seen += 1
-        if last is not None:
-            lost = (seq - last - 1) & 0xFF
-            if lost < 128:                                        # more: an old packet that came late
-                self.seq_lost += lost
-            else:
-                self._seq[sender] = last
+        if sender not in self._seq:
+            self._seq[sender] = seq
+            self._seq_rx[sender] = (rx_ms, rx_ms, 0)
+            return
+        lost = (seq - self._seq[sender] - 1) & 0xFF
+        first, prev, n = self._seq_rx[sender]
+        timed = rx_ms is not None and prev is not None
+        outage = timed and n >= 50 and prev > first and rx_ms - prev > 500.0
+        if lost >= 255 - SEQ_LATE and not outage:                 # overtaken on the way, counted as lost before; or sent twice
+            self.seq_lost = max(0, self.seq_lost - (lost != 255))
+            return
+        if outage:
+            due = (rx_ms - prev) * n / (prev - first) - 1         # at the rate seen so far
+            lost += 256 * max(0, round((due - lost) / 256))
+        if timed:
+            self._seq_rx[sender] = (first, rx_ms, n + lost + 1)
+        self.seq_lost += lost
+        self._seq[sender] = seq
 
     def feed(self, kind: str, f: dict, rx_ms: float) -> bool:
         """One message; returns True if it was taken in."""
@@ -114,7 +127,8 @@ class FcTelemetry:
             if self.clock.resets != resets:                       # the FC rebooted: what it said before is void
                 self.att = self.lpn = self.echo = None
                 self.echoes.clear()
-            self.excess.append(rx_ms - self.clock.one_way.unwrap(fc_ms) - self.clock.one_way.offset)
+            fc_ms = self.clock.one_way.unwrap(fc_ms)              # the uint32 may have gone round; kept without it
+            self.excess.append(rx_ms - fc_ms - self.clock.one_way.offset)
             return getattr(self, "_" + kind.lower())(f, fc_ms, rx_ms)
         if kind == "HEARTBEAT":
             mode = f.get("mode")

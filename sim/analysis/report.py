@@ -80,8 +80,12 @@ T = {
     "many": L("{task}：{g} 组条件，{k}/{n} 次飞完；飞完的各组{m}均值 {lo} 至 {hi}。", "{task}: {g} groups, {k} of {n} runs completed; {m} means of the completed ones from {lo} to {hi}."),
     "zero": L("{task}：{n} 次都没有飞完。", "{task}: none of {n} runs completed."),
     "zero_g": L("{task}，{g}：{n} 次都没有飞完。", "{task}, {g}: none of {n} runs completed."),
-    "best": L("{task}{c}：误差最小的是“{a}”，{m} {va}；“{b}”为 {vb}，是前者的 {r:.2f} 倍。",
-              "{task}{c}: smallest error with {a}, {m} {va}; {b} has {vb}, {r:.2f} times as much."),
+    "best": L("{task}{c}：误差最小的是{a}，{m} {va}；其余由小到大：{v}，最大的是最小的 {r:.2f} 倍。",
+              "{task}{c}: smallest error with {a}, {m} {va}; then, in order, {v}; the last has {r:.2f} times the error of the first."),
+    "fewer": L("{task}{c}：飞完的比例低于{a}（{va}），因此不参加误差排名的有：{v}。",
+               "{task}{c}: not ranked, because they completed a smaller share of their runs than {a} with {va}: {v}."),
+    "who": L("“{v}”（飞完 {k}/{n}）", "{v} ({k} of {n} completed)"),
+    "passes": L("会话 {r} 里任务飞了 {n} 遍，这里只评价最后一遍。", "The task was flown {n} times in session {r}; only the last one is evaluated here."),
     "causes": L("没有飞完的原因：{v}。", "Why runs did not complete: {v}."), "times": L("{w} {n} 次", "{w} ({n})"),
     "basis": L("误差基准：{v}。", "Errors are measured against: {v}."),
     "shared": L("实机飞行中动捕既提供反馈又用来评分，标定误差和标记点偏差在这些误差里看不出来。",
@@ -123,9 +127,11 @@ def find_runs(args: list[str], exclude: list[str] = ()) -> tuple[list[tuple[str,
             if not h.is_dir():
                 continue
             name, kids = h.name, _children(h)
-            table = h / "runs.csv" if (h / "batch.json").exists() else RESULTS / name / "runs.csv"
+            table = h / "runs.csv" if (h / "batch.json").exists() or (h / "plan.json").exists() else RESULTS / name / "runs.csv"
             if table.exists() and not (kids and E.kind_of(kids[0]) != "sitl"):
-                plan = pd.read_csv(table).run_id.astype(str).tolist()
+                listed = table.with_name("plan.json")         # runs.csv holds only what is finished
+                plan = (list(json.loads(listed.read_text(encoding="utf-8"))["runs"]) if listed.exists() else
+                        pd.read_csv(table).run_id.astype(str).tolist())
                 extra += [k.name for k in _children(RUNS_ROOT / name) if k.name not in plan] if (RUNS_ROOT / name).is_dir() else []
                 found += [RUNS_ROOT / name / r for r in plan]
             else:
@@ -142,16 +148,30 @@ def find_runs(args: list[str], exclude: list[str] = ()) -> tuple[list[tuple[str,
     return list(out.items()), [fill(T[k], v=", ".join(dict.fromkeys(v))) for k, v in (("ignored", extra), ("excluded", dropped)) if v]
 
 
+def _planned(p: Path) -> dict:
+    """What a run that left nothing to load was meant to be: its scenario.yaml, else the batch's plan."""
+    import yaml
+    f, sc = p / "scenario.yaml", {}
+    if f.exists():
+        sc = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+    elif (plan := RESULTS / p.parent.name / "plan.json").exists():
+        sc = json.loads(plan.read_text(encoding="utf-8"))["runs"].get(p.name) or {}
+    if not sc.get("task"):
+        return {}
+    return {"source": "sitl", "task": sc.get("name"), "law": sc["controller"]["law"], "law_args": sc["controller"].get("args") or {},
+            "mass_kg": sc["vehicle"]["mass_kg"], "derate": sc["vehicle"]["derate"], "seed": sc["run"]["seed"], "scenario": sc}
+
+
 def evaluate_run(item: tuple[str, bool]) -> dict:
     """One run as a flat row plus what the report needs of it. A run that cannot be read is a failed run."""
     path, exists = item
     p = Path(path)
     try:
-        ep = E.load(p) if exists else E.from_table(None, {"run_id": p.name, "batch": p.parent.name, "path": path, "status": "error", "source": None,
+        ep = E.load(p) if exists else E.from_table(None, {"run_id": p.name, "batch": p.parent.name, "path": path, "source": None, **_planned(p), "status": "error",
                                                           "reason": "planned, but there is no run folder"})
         m, sh = E.evaluate(ep), E.shadow_metrics(ep)
     except Exception as e:                                # noqa: BLE001 - reported in the table
-        ep = E.from_table(None, {"source": None, "run_id": p.name, "batch": p.parent.name, "path": path, "status": "error",
+        ep = E.from_table(None, {"source": None, **_planned(p), "run_id": p.name, "batch": p.parent.name, "path": path, "status": "error",
                                  "reason": f"{type(e).__name__}: {e}"})
         m, sh = {"basis": None}, {}
     i = ep.info
@@ -247,7 +267,7 @@ def make_groups(runs: list[dict], by: list[str] | None) -> list[Group]:
         diff = [k for k in keys if k != "task" and len({json.dumps(x.keys[k], default=str) for x in sib}) > 1]
         g.name = join([key_text(k, g.keys[k], g.r0) for k in diff] or [key_text("law", None, g.r0)], " · ", " · ")
         g.full = join([key_text(k, g.keys[k], g.r0) for k in keys if k != "basis"], " · ", " · ")
-        g.mixed = len({val["variant"](r) for r in g.runs}) > 1 or len({r["derate"] for r in g.runs}) > 1
+        g.mixed = {k for k in ("law", "mass", "derate", "variant") if len({json.dumps(get(r, k), default=str) for r in g.runs}) > 1}
     gs.sort(key=lambda g: order.index(g.r0["task"]))
     for _, sib in tasks(gs):                              # the name of its files in figures/
         for j, g in enumerate(sib, 1):
@@ -288,10 +308,16 @@ def conclusions(runs: list[dict], groups: list[Group]) -> list[dict]:
         lo, hi = min(ok, key=lambda g: g.stat(key)[0]), max(ok, key=lambda g: g.stat(key)[0])
         out.append(fill(T["many"], task=title, g=len(gs), k=done, n=total, m=name, lo=val(lo), hi=val(hi)))
         for cond, cmp in _same_conditions(ok):            # controllers against each other, all else equal
-            a, *rest = sorted(cmp, key=lambda g: g.stat(key)[0])
-            for b in rest:
-                out.append(fill(T["best"], task=title, c=cond, a=key_text("law", None, a.r0), b=key_text("law", None, b.r0), m=name,
-                                va=val(a), vb=val(b), r=b.stat(key)[0] / a.stat(key)[0]))
+            share = lambda g: len(g.done) / len(g.runs)                    # noqa: E731
+            most = max(map(share, cmp))                  # surviving the fewest runs is no way to the top
+            a, *rest = sorted(cmp, key=lambda g: (share(g) < most, g.stat(key)[0]))
+            who = lambda g: fill(T["who"], v=key_text("law", None, g.r0), k=len(g.done), n=len(g.runs))         # noqa: E731
+            ranked, not_ranked = [g for g in rest if share(g) == most], [g for g in rest if share(g) < most]
+            each = lambda gs: join([join([who(g), same(val(g))], " ", " ") for g in gs], "、", ", ")           # noqa: E731
+            if ranked:
+                out.append(fill(T["best"], task=title, c=cond, a=who(a), m=name, va=val(a), v=each(ranked), r=ranked[-1].stat(key)[0] / a.stat(key)[0]))
+            if not_ranked:
+                out.append(fill(T["fewer"], task=title, c=cond, a=who(a), va=val(a), v=each(not_ranked)))
         out += [fill(T["zero_g"], task=title, g=g.name, n=len(g.runs)) for g in gs if len(g.runs) > 1 and not g.done and not g.count("shadow")]
     kinds: dict = {}
     for r in runs:
@@ -305,6 +331,7 @@ def conclusions(runs: list[dict], groups: list[Group]) -> list[dict]:
     if kinds:
         out.append(fill(T["causes"], v=join([fill(T["times"], w=w, n=k) for w, k in sorted(kinds.values(), key=lambda x: -x[1])], "，", ", ")))
     out.append(fill(T["basis"], v=join([labels.BASES[b] for b in dict.fromkeys(r["m"]["basis"] for r in runs if "run_rmse_m" in r["m"]) if b], "；", "; ")))
+    out += [fill(T["passes"], r=r["run"], n=r["passes"]) for r in runs if (r["passes"] or 0) > 1]
     if any(r["source"] in ("vehicle", "practice") and r["m"]["basis"] == "mocap" and "run_rmse_m" in r["m"] for r in runs):
         out.append(T["shared"])
     told: dict = {}
@@ -343,12 +370,12 @@ def build_tables(runs: list[dict], groups: list[Group], lang: str) -> dict[str, 
     c = lambda k: labels.COLUMNS[k][lang]                 # noqa: E731
     out = {}
     first = [c("task"), c("law"), c("mass"), c("variant")]
-    lead = lambda g: [key_text(k, None, g.r0)[lang] if k in ("task", "law", "mass") or not g.mixed else T["mixed"][lang]      # noqa: E731
-                      for k in ("task", "law", "mass", "variant")]
+    cell = lambda g, k: key_text(k, None, g.r0)[lang] if k not in g.mixed else T["mixed"][lang]                                # noqa: E731
+    lead = lambda g: [cell(g, k) for k in ("task", "law", "mass", "variant")]                                                  # noqa: E731
     if len({g.r0["derate"] for g in groups}) > 1:
         first.insert(3, c("derate"))
         lead0 = lead
-        lead = lambda g: (v := lead0(g))[:3] + [key_text("derate", None, g.r0)[lang]] + v[3:]                                  # noqa: E731
+        lead = lambda g: (v := lead0(g))[:3] + [cell(g, "derate")] + v[3:]                                  # noqa: E731
     if len({g.r0["source"] for g in groups}) > 1:
         first.insert(0, c("source"))
         lead1 = lead
@@ -517,8 +544,8 @@ def to_csv(runs: list[dict], groups: list[Group], out: Path) -> None:
     metrics = [f"{w}_{k}" for w in E.WINDOWS for k in ERROR + ("max_h_m", "max_v_m") + CONTROL] + list(LINK)
     rows = []
     for g in groups:
-        row = {"group": g.full["en"], "figures": f"figures/{g.files}_*", **{k: g.r0[k] for k in ("source", "task", "law", "mass", "derate")}, "basis": g.r0["m"]["basis"],
-               "variant": (g.r0["variant"] or {}).get("en", "") if not g.mixed else "mixed", "n": len(g.runs), "n_completed": len(g.done),
+        row = {"group": g.full["en"], "figures": f"figures/{g.files}_*", **{k: g.r0[k] if k not in g.mixed else "mixed" for k in ("source", "task", "law", "mass", "derate")}, "basis": g.r0["m"]["basis"],
+               "variant": (g.r0["variant"] or {}).get("en", "") if "variant" not in g.mixed else "mixed", "n": len(g.runs), "n_completed": len(g.done),
                "n_trip": g.count("trip"), "n_takeover": g.count("takeover"), "n_other": g.count("refused", "error"), "n_shadow": g.count("shadow"),
                "n_landed": sum(bool(r["landed"]) for r in g.runs)}
         for k in metrics:

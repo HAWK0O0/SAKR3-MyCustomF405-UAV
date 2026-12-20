@@ -67,6 +67,14 @@ CASES = {
                  "trip", "fence|tracking error"),
     "land_lost": ("t1_hover", {MC + "yaw_err_deg": 15.0, MC + "yaw_err_t_s": 6.0, "link.outages": [[9.9, 1.0, "down"]]},
                   "trip", "heading drift"),            # the first LAND commands, 4 s after the trip, do not arrive
+    # nothing from the FC for 14 s; the pilot switches to LOITER meanwhile and must be left alone
+    "pilot_in_a_gap": ("t1_hover", {"task.pilot_modes": [{"t_s": 6.8, "mode": "LOITER"}, {"t_s": 22.0, "mode": "LAND"}],
+                                    "link.outages": [[6.0, 14.0, "up"]]}, "trip", "attitude stale|mocap|commands not arriving"),
+    # the link is gone both ways for longer than the hold after a trip: BRAKE and LAND as soon as it is back
+    "link_lost_long": ("t1_hover", {"link.outages": [[8.0, 5.0, "both"]]}, "trip", "attitude stale|commands not arriving"),
+    # far too little thrust from the first step on (1.55 kg): it has to stop above the floor
+    "sinks": ("t1_hover", {"controller.law": "client.baselines:Baseline", "controller.args": {"name": "pd_wrong_prior"},
+                           "vehicle.mass_kg": 1.55}, "trip", "altitude .*predicted stop"),
     "push_2ms": ("t1_hover", {"task.events": [{"t_s": 6.0, "push": {"n": 0, "e": 5.0, "d": 0, "ms": 400}}]},
                  "trip", "fence|tracking error"),
     "poor_link": ("t3_circle", {"link.up": {"delay_s": 0.02, "jitter_s": 0.006, "drop_prob": 0.03},
@@ -79,7 +87,7 @@ def fly(job) -> dict:
     task, over, outcome, reason = CASES[name]
     sc = load_scenario(SITE / f"{task}.yaml")
     for k, v in over.items():
-        if isinstance(v, dict):
+        if isinstance(v, dict) and k != "controller.args":
             for kk, vv in v.items():
                 set_dotted(sc, f"{k}.{kk}", vv)
         else:
@@ -118,6 +126,15 @@ def fly(job) -> dict:
         tx = (man["takeover"] or {}).get("tx_after") or {}
         ev["tx_after"] = tx
         c["client_silent"] = bool(tx) and not any(tx.values())
+    if name == "pilot_in_a_gap":                 # the client's last mode command is older than the pilot's first
+        del c["fc_reached_brake"]
+        link = pd.read_csv(rd / "link.csv")
+        own = link.t[(link.dir == "down") & link.msg_id.isin([11, 76])]
+        ev["last_command_s"], ev["mode_after"] = float(own.max()) if len(own) else None, sorted(set(after["mode"].dropna()))
+        c["pilot_left_alone"] = (not len(own) or own.max() < 6.8) and (man["takeover"] or {}).get("mode") == "LOITER"
+    if name == "sinks":
+        ev["lowest_m"] = round(float(-(after.z - last.ekf_z + last.t_d)[after["mode"] == "BRAKE"].max()), 3)
+        c["above_the_floor"] = ev["lowest_m"] > 0.15
     if name.startswith("wrong_body"):
         ev["rejected"] = man["ground_loop"]["mocap_rejected"]
         c["samples_rejected"] = ev["rejected"] > 0

@@ -13,10 +13,12 @@ and --resume would fly finished runs again.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import math
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 LANGS = ("zh", "en")
 
@@ -181,9 +183,11 @@ _TRIPS = (
     (r"fence: at (?P<r>[-\d.]+) m, predicted stop (?P<s>[-\d.]+) m from centre > (?P<f>[-\d.]+) m", "fence"),
     (r"tilt (?P<t>[-\d.]+) deg > (?P<m>[-\d.]+)", "tilt"),
     (r"controller fault: non-finite command \((?P<w>.*)\)", "nonfinite"),
+    (r"controller fault: the step took (?P<t>\d+) ms", "slow"),
     (r"controller fault: (?P<w>.*)", "fault"),
     (r"no state for (?P<s>[-\d.]+) s wall.*", "nostate"),
     (r"state gap (?P<s>[-\d.]+) s \(FC time\)", "gap"),
+    (r"loop stalled: no step for (?P<s>[-\d.]+) s \(limit (?P<l>[-\d.]+) s\)", "stall"),
     (r"state fault: non-finite state \((?P<w>.*)\)", "badstate"),
     (r"attitude stale: (?P<s>[-\d.]+) s old \(FC time\)", "stale"),
     (r"FC left GUIDED \((?P<m>.*)\)", "left"),
@@ -203,6 +207,7 @@ TRIP_KINDS = {
     "tilt": L("倾角超限", "tilt over the limit"),
     "fault": L("控制律出错", "the law failed"),
     "link": L("飞控状态中断", "state from the FC lost"),
+    "stall": L("控制循环停顿", "control loop stood still"),
     "state": L("飞控状态数据异常", "bad state data from the FC"),
     "att": L("飞控姿态数据过期", "attitude from the FC too old"),
     "cmd": L("指令没有到达飞控", "commands not reaching the FC"),
@@ -227,7 +232,7 @@ def trip_kind(reason: str | None) -> str:
         if m:
             if kind == "alt":
                 return "alt_low" if _below(float(m["a"]), float(m["lo"]), float(m["hi"])) else "alt_high"
-            return {"nonfinite": "fault", "nostate": "link", "gap": "link", "left": "takeover",
+            return {"nonfinite": "fault", "slow": "fault", "stall": "stall", "nostate": "link", "gap": "link", "left": "takeover",
                     "badstate": "state", "stale": "state", "attnone": "att", "attold": "att", "echo": "cmd",
                     "altstop": "alt_stop", "rect": "fence", "mocapfault": "mocap", "mocapnone": "mocap",
                     "mocapold": "mocap"}.get(kind, kind)
@@ -281,6 +286,12 @@ def trip_text(reason: str | None) -> dict:
             return L(f"控制律出错：{g['w']}", f"the law failed: {g['w']}")
         if kind == "nostate":
             return L(f"{float(g['s']):.2f} s 没有收到飞控状态（链路中断）", f"no state from the FC for {float(g['s']):.2f} s (link lost)")
+        if kind == "stall":
+            return L(f"控制循环停顿了 {float(g['s']):.2f} s（上限 {float(g['l']):g} s）",
+                     f"the control loop stood still for {float(g['s']):.2f} s (limit {float(g['l']):g} s)")
+        if kind == "slow":
+            return L(f"控制律这一步算了 {g['t']} ms，所用姿态已经过期，指令没有发出",
+                     f"the law needed {g['t']} ms for this step; the attitude it used was too old by then and the command was not sent")
         if kind == "gap":
             return L(f"飞控状态中断了 {float(g['s']):.2f} s", f"a {float(g['s']):.2f} s gap in the FC's state samples")
         if kind == "badstate":
@@ -323,6 +334,8 @@ _REFUSALS = (                     # client/pipeline.handover_problems, runner/ru
      L("从当前位置开始，任务会超出高度范围：余量 {a} m，计入刹停 {b} m", "from here the task leaves the height limits: margin {a} m, with braking {b} m")),
     (r"the FC changed its mode during the window \(now (?P<a>\w+)\)",
      L("交接窗口内飞控换过模式（现在是 {a}）", "the FC changed its mode during the handover window (now {a})")),
+    (r"the FC's mode is not known \(no heartbeat\)", L("不知道飞控处于什么模式（没有收到心跳）", "the FC's mode is not known (no heartbeat)")),
+    (r"the FC is in (?P<a>\w+), not (?P<b>\w+)", L("飞控处于 {a} 模式，不是 {b}", "the FC is in {a}, not in {b}")),
     (r"no usable hover thrust from the FC.*", L("没有得到飞控的悬停推力", "no usable hover thrust from the FC")),
 )
 _HOVER = (                        # client/hover.estimate_hover
@@ -542,9 +555,9 @@ def wind_text(env: dict) -> dict:
     return join(parts, "，", ", ") if parts else L("无风", "still air")
 
 
-def summary(sc: dict) -> dict:
-    """What the scenario does, written from its values (so it cannot go out of date)."""
-    task, env = sc["task"], sc["environment"]
+def task_text(sc: dict) -> dict:
+    """What the reference does."""
+    task = sc["task"]
     if task.get("type") == "trajectory":
         tj = task["trajectory"]
         circle = tj["shape"] == "circle"
@@ -559,7 +572,13 @@ def summary(sc: dict) -> dict:
         s = join([L("依次阶跃：", "Position steps: "), join(moves, " → ", " → ")], "", "")
     else:
         s = L(f"定点悬停 {task['duration_s']:g} s", f"Hold position for {task['duration_s']:g} s")
-    parts = [s]
+    return s
+
+
+def summary(sc: dict) -> dict:
+    """What the scenario does, written from its values (so it cannot go out of date)."""
+    task, env = sc["task"], sc["environment"]
+    parts = [task_text(sc)]
     if (env.get("wind") or {}).get("speed_ms", 0) > 0 or (env.get("gusts") or {}).get("sigma_ms", 0) > 0:
         parts.append(wind_text(env))
     if env.get("sensors") == "flow":
@@ -758,15 +777,35 @@ def flat(d: dict, pre: str = ""):
 
 
 _LINK_KEYS = tuple(k for k in SETTINGS if k.startswith(("link.up.", "link.down.")))
-# no condition of a flight: names, noise, judgement, and what has a column of its own (vehicle, task, law)
-_NO_CONDITION = ("name", "description", "run.", "pass", "metrics.", "vehicle.", "task.type", "task.duration_s", "task.steps",
-                 "task.trajectory.", "controller.law", "controller.args")
+# no condition of a flight: names, noise, judgement, and what has a column of its own (vehicle, law)
+_NO_CONDITION = ("name", "description", "run.", "pass", "metrics.", "vehicle.", "controller.law", "controller.args",
+                 "controller.hover_estimate.")
+_TASK_KEYS = ("task.type", "task.duration_s", "task.steps", "task.trajectory")      # said together, as task_text()
+
+
+@functools.cache
+def _defaults() -> dict:
+    import yaml
+    return yaml.safe_load((Path(__file__).resolve().parents[1] / "scenarios" / "defaults.yaml").read_text(encoding="utf-8"))
+
+
+def _with_defaults(sc: dict, base: dict | None = None) -> dict:
+    """An older run's scenario with the sections it was written without: what they say is how it was flown."""
+    out = dict(_defaults() if base is None else base)
+    for k, v in (sc or {}).items():
+        out[k] = _with_defaults(v, out[k]) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
 
 
 def variant_texts(scs: list[dict]) -> list[dict | None]:
     """What sets each of these scenarios apart from the others, None for "nothing". A setting is named where
-    it differs from the most common value; the link's delay, jitter and loss are always given together."""
+    it differs from the most common value; the link's delay, jitter and loss are always given together, and so is
+    the task if runs of one task name fly different ones."""
+    raw, scs = scs, [_with_defaults(sc) if sc.get("task") and sc.get("safety") else sc for sc in scs]
     fs = [{k: v for k, v in flat(sc) if not k.startswith(_NO_CONDITION)} for sc in scs]
+    moves = [json.dumps({k: v for k, v in f.items() if k.startswith(_TASK_KEYS)}, sort_keys=True) for f in fs]
+    fs = [{k: v for k, v in f.items() if not k.startswith(_TASK_KEYS)} for f in fs]
+    words = [task_text(sc) if len(set(moves)) > 1 and "steps" in (sc.get("task") or {}) else None for sc in scs]
     txt = [{k: json.dumps(v, sort_keys=True) for k, v in f.items()} for f in fs]
     keys = [k for k in dict.fromkeys(k for f in fs for k in f) if len({f[k] for f in txt if k in f}) > 1]
     link = any(k in _LINK_KEYS for k in keys)
@@ -777,6 +816,7 @@ def variant_texts(scs: list[dict]) -> list[dict | None]:
     out = []
     for sc, f, t in zip(scs, fs, txt):
         parts = [link_text({"link": {**sc["link"], "outages": []}})] if link and "link" in sc else []
+        parts = ([w] if (w := words[len(out)]) else []) + parts
         parts += [setting_text(k, f[k]) for k in keys if k in f and k not in _LINK_KEYS and t[k] != base[k]]
         out.append(join(parts, "；", "; ") if parts else None)
     return out
@@ -989,7 +1029,8 @@ SPECS = (
          L("归一化总推力指令（0–1）的 99 分位；越接近上限，余量越小", "99th percentile of the normalised thrust command (0–1); the closer to the limit, the less headroom")),
 
     Spec(r"lat_p50_ms", L("回路延迟 · 中位数", "Loop latency, median"), "ms", "link",
-         L("从飞控发出状态到飞控执行对应指令的时间（飞控时钟）", "from the FC's state sample to the FC applying the command computed from it (FC clock)")),
+         L("从飞控发出状态到飞控执行对应指令的时间（飞控时钟）；地面时钟的外环按所用姿态的时刻算",
+           "from the FC's state sample to the FC applying the command computed from it (FC clock); with the ground clock from the attitude that was used")),
     Spec(r"lat_p95_ms", L("回路延迟 · 95 分位", "Loop latency, 95th percentile"), "ms", "link",
          L("同上，95 % 的指令不超过这个延迟", "the same; 95 % of commands are faster")),
     Spec(r"lat_max_ms", L("回路延迟 · 最大", "Loop latency, largest"), "ms", "link", L("同上，最慢的一次", "the same, slowest command")),
@@ -1060,8 +1101,8 @@ SPECS += (
     Spec(r"step_max_ms", L("控制步长 · 最大", "Control step, longest"), "ms", "run", L("同上，最长的一次", "the same, longest")),
     Spec(r"mocap_age_p95_ms", L("动捕数据时延 · 95 分位", "Mocap sample age, 95th percentile"), "ms", "src",
          L("95 % 的控制步不超过这个时延", "95 % of the steps are below it")),
-    Spec(r"mocap_loss_frac", L("动捕丢帧率（按到达数）", "Mocap frames lost, by arrivals"), "%", "src",
-         L("没有到达的动捕帧占比，按标称帧率算", "share of mocap frames that did not arrive, against the nominal rate"), scale=100),
+    Spec(r"mocap_loss_frac", L("没用上的动捕帧", "Mocap frames not used"), "%", "src",
+         L("丢失、挤在一起到达或被拒绝的动捕帧占比，按标称帧率算", "share of mocap frames lost, bunched on arrival or refused, against the nominal rate"), scale=100),
     Spec(r"mocap_none_frac", L("没有新动捕样本的步数占比", "Steps without a new mocap sample"), "%", "src",
          L("这些步用的是外推的位置", "these steps used the extrapolated position"), scale=100),
     Spec(r"mocap_rejected", L("被拒的动捕样本", "Mocap samples rejected"), "", "src",
@@ -1329,8 +1370,8 @@ def verdict(summ: dict, chk: list[dict], loop: dict | None, events: list[dict] |
         if ct is not None:
             detail = join([detail, fill(L("原因：{c}。", "Cause: {c}."), c=ct)], "", " ")
     elif str(summ.get("reason") or "").startswith("handover refused"):
-        state, head = "error", L("动捕交接被拒", "Mocap handover refused")
-        detail = fill(L("交接前的动捕检查没有通过，外环没有接手：{r}。", "The mocap check before handover failed; the outer loop never took over: {r}."),
+        state, head = "error", L("交接被拒", "Handover refused")
+        detail = fill(L("交接前的检查没有通过，外环没有接手：{r}。", "A check before handover failed; the outer loop never took over: {r}."),
                       r=refusal_text(summ["reason"]))
     else:
         state, head = "error", L("运行出错", "Run failed")
@@ -1424,7 +1465,7 @@ def causes(summ: dict, chk: list[dict], loop: dict | None, diag: dict | None = N
         return []
     if outcome == "error":
         if str(summ.get("reason") or "").startswith("handover refused"):
-            return [{"id": "refused", "name": L("动捕交接被拒", "mocap handover refused")}]
+            return [{"id": "refused", "name": L("交接被拒", "handover refused")}]
         return [{"id": "error", "name": L("运行出错", "run failed")}]
     if outcome == "trip":
         k = trip_kind((loop or {}).get("trip") or summ.get("reason"))

@@ -163,6 +163,6 @@ def make_law(cfg: dict, hover_thrust: float, weighed_mass: dict | None = None, h
     src = Path(inspect.getsourcefile(cls))
     info = {"law": cfg["law"], "class": f"{cls.__module__}:{cls.__qualname__}", "source": str(src),
             "source_sha256": hashlib.sha256(src.read_bytes()).hexdigest(), "args": constants, "wants": list(wants),
-            "inputs": inputs,
+            "inputs": inputs, "limits": getattr(law, "limits", None),
             "constants_sha256": hashlib.sha256(json.dumps(constants, sort_keys=True).encode()).hexdigest()}
     return law, info

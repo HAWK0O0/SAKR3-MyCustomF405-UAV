@@ -17,6 +17,9 @@ import math
 from .controller import Command, G, PDPositionController, Setpoint, State
 
 
+LIMITS = {"tilt_deg": math.degrees(0.35), "thrust": [0.1, 0.9]}        # of tilt_command, for the evaluation only
+
+
 def tilt_command(a_n: float, a_e: float, a_up: float, yaw: float, hover: float, max_tilt: float = 0.35) -> Command:
     """Demanded acceleration (north, east, up) -> attitude and thrust, height before horizontal force."""
     f_up = max(G + a_up, 0.3 * G)
@@ -30,6 +33,8 @@ def tilt_command(a_n: float, a_e: float, a_up: float, yaw: float, hover: float, 
 
 class CascadePI:
     """Position P -> velocity demand (limited) -> velocity PI -> acceleration, per axis, with feedforward."""
+
+    limits = LIMITS
 
     def __init__(self, hover_thrust: float, kp: float = 1.0, kv: float = 2.2, ki: float = 0.8, kp_z: float = 1.5,
                  kv_z: float = 3.5, ki_z: float = 1.5, v_max: float = 1.0, i_max: float = 2.0):
@@ -52,6 +57,8 @@ class CascadePI:
 
 class FilteredPD:
     """PD with feedforward whose demanded acceleration passes another first-order low-pass."""
+
+    limits = LIMITS
 
     def __init__(self, hover_thrust: float, cutoff_hz: float = 0.8, kp: float = 1.0, kd: float = 1.6,
                  kp_z: float = 4.0, kd_z: float = 3.0, ki_z: float = 1.0):
@@ -76,6 +83,8 @@ class LeadDragPD:
     """PD whose feedforward knows the vehicle: the reference acceleration is led by lead_s (through its change
     between steps), against the lag of the attitude, and drag_k [1/s] times the reference velocity is added."""
 
+    limits = LIMITS
+
     def __init__(self, hover_thrust: float, lead_s: float = 0.25, drag_k: float = 0.27, kp: float = 1.0,
                  kd: float = 1.6, kp_z: float = 4.0, kd_z: float = 3.0, ki_z: float = 1.0):
         self.hover, self.lead, self.drag = hover_thrust, lead_s, drag_k
@@ -99,6 +108,8 @@ class ObserverPD:
     the measured attitude and the last thrust command; what the prediction misses (drag, trim, a wrong hover
     thrust, wind) is the estimated disturbance and is taken off the demanded acceleration. bw [rad/s]: bandwidth
     of the observer (double pole)."""
+
+    limits = LIMITS
 
     def __init__(self, hover_thrust: float, bw: float = 2.0, kp: float = 1.5, kd: float = 2.2, kp_z: float = 4.0,
                  kd_z: float = 3.0, d_max: float = 3.0):

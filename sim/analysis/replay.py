@@ -93,7 +93,8 @@ def stop_series(r: pd.DataFrame, safety: dict, centre, rel) -> dict | None:
     ok = ok[np.r_[True, np.diff(np.floor(r.t.to_numpy()[ok] * STOP_HZ)) > 0] | (ok == ok[-1])]
     out = []
     for q in r.iloc[ok].itertuples():
-        sx, sy, sa = sup.stop_point((q.x, q.y, q.z), (q.vx, q.vy, q.vz))
+        acc = (q.ax, q.ay, q.az) if hasattr(q, "ax") and math.isfinite(q.ax) else None        # as the check had it
+        sx, sy, sa = sup.stop_point((q.x, q.y, q.z), (q.vx, q.vy, q.vz), acc)
         room = min(sup.fence_distance(q.x, q.y), sup.fence_distance(sx, sy), *(d for a in (-q.z, sa) for d in (a - lim.alt_min_m, lim.alt_max_m - a)))
         out.append((q.t, sx, sy, -sa, room))
     t, n, e, d, room = np.array(out).T

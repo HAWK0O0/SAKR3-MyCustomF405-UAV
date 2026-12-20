@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 import math
+import os
 import re
 import shutil
 import socket
@@ -35,7 +36,7 @@ from ground.link import LEVELS, MavLink, WireLock, WriteRefused, load  # noqa: E
 from ground.live import FastClock, Live  # noqa: E402
 from ground.replay import compare, law_difference, messages, replay  # noqa: E402
 
-TMP = SIM / "_tmp" / "test_groundapp"
+TMP = SIM / "_tmp" / f"test_groundapp_{os.getpid()}"
 GROUND = SIM / "ground"
 
 
@@ -627,6 +628,9 @@ def test_the_page_gets_the_session_and_its_buttons_only_reach_the_program():
 
 if __name__ == "__main__":
     tests = [(k, f) for k, f in sorted(globals().items()) if k.startswith("test_") and callable(f)]
+    if len(sys.argv) > 1:                                                     # 1/3: every third test, to run parts side by side
+        i, n = map(int, sys.argv[1].split("/"))
+        tests = tests[i - 1::n]
     failed = skipped = 0
     for name, fn in tests:
         t = time.perf_counter()

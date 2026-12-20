@@ -170,7 +170,8 @@ def run_metrics(rows: pd.DataFrame, guia: pd.DataFrame, steps, origin, duration:
             fr = interval_stats(g.TimeUS.values / 1e6)
             m["cmd_rate_hz"], m["cmd_gap_p99_ms"], m["cmd_gap_max_ms"] = (
                 fr["rate_hz"], fr["interval_p99_ms"], fr["interval_max_ms"])
-            lat = match_commands(rows, g)
+            timed = rows.assign(t_ms=rows.att_fc_ms) if "att_fc_ms" in rows else rows      # ground clock: t_ms is the step's
+            lat = match_commands(timed, g)
             if len(lat):
                 m["lat_p50_ms"] = float(lat.latency_ms.median())
                 m["lat_p95_ms"] = float(lat.latency_ms.quantile(0.95))

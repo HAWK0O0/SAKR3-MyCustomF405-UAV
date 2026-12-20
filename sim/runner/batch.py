@@ -168,6 +168,8 @@ def run_batch(path: str | Path, workers: int | None = None, base_instance: int =
 
     started = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     wall0 = time.monotonic()
+    # every planned run, before the first one flies: runs.csv holds the finished ones only
+    (out_dir / "plan.json").write_text(json.dumps({"started_utc": started, "runs": {s.run_id: s.scenario for s in specs}}, default=str))
 
     def write():
         df = pd.DataFrame([rows[s.run_id] for s in specs if s.run_id in rows])

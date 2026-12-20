@@ -80,6 +80,7 @@ class PDPositionController:
         self.ff = 1.0 if feedforward else 0.0     # use the reference's velocity / acceleration (trajectories)
         self.max_tilt = math.radians(max_tilt_deg)
         self.thr_min, self.thr_max = thrust_limits
+        self.limits = {"tilt_deg": max_tilt_deg, "thrust": list(thrust_limits)}     # for the evaluation only
         self.i_z = 0.0
         self.i_n = self.i_e = 0.0
 

@@ -38,7 +38,7 @@ groups:
     base: ../indoor/t4_figure8.yaml
     headline: traj_rms_m
     set: {vehicle.mass_kg: 1.55, vehicle.derate: 0.85}
-    sweep: {run.seed: [1]}
+    sweep: {run.seed: [1, 2]}
   - label: t4_figure8_link60
     base: ../indoor/t4_figure8.yaml
     headline: traj_rms_m

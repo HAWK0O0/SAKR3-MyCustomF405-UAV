@@ -131,6 +131,17 @@ def _path(ep):
     return t, p * up, sp * up
 
 
+def _paths(runs):
+    """_path() of every run, moved so that all references start where the first one does. The reference starts at
+    the measured handover point, which differs by centimetres from run to run: drawn where it was flown, a path
+    would seem to miss the one reference shown."""
+    out = [_path(ep) for _, ep in runs]
+    first = lambda sp: sp[np.isfinite(sp).all(axis=1)][:1]                  # noqa: E731
+    o = first(out[0][2])
+    return [(t, p + (o - first(sp) if len(o) and len(first(sp)) else 0.0), sp + (o - first(sp) if len(o) and len(first(sp)) else 0.0))
+            for t, p, sp in out]
+
+
 def _stopped(ep) -> bool:
     return ep.info["status"] in ("trip", "takeover")
 
@@ -189,7 +200,7 @@ def _clock(ax, label=True):
 # ---------------------------------------------------------------- 3D
 
 def _draw3d(ax, runs):
-    paths = [_path(ep) for _, ep in runs]
+    paths = _paths(runs)
     allp = np.vstack([np.vstack([p, sp]) for _, p, sp in paths])
     allp = allp[np.isfinite(allp).all(axis=1)]
     lo, hi = allp.min(0), allp.max(0)
@@ -260,8 +271,7 @@ def path3d(runs, wide: bool = False):
         x0, x1, y0, y1, h0, h1 = fence
         for a, box in ((top, (x0, y0, x1 - x0, y1 - y0)), (side, (x0, h0, x1 - x0, h1 - h0))):
             a.add_patch(Rectangle(box[:2], *box[2:], fill=False, ec=INK2, lw=0.8, ls=(0, (6, 3)), zorder=1))
-    for k, ((_, ep), (c, ls, _)) in enumerate(zip(runs, LINES)):
-        _, p, sp = _path(ep)
+    for k, ((_, ep), (_, p, sp), (c, ls, _)) in enumerate(zip(runs, _paths(runs), LINES)):
         for a, j in ((top, 1), (side, 2)):
             if k == 0:
                 a.plot(sp[:, 0], sp[:, j], color=BAND, lw=3)
@@ -308,8 +318,7 @@ def tracking(runs):
     _check(runs)
     h = 3.3
     fig, axs = plt.subplots(3, 2, figsize=(PAGE, h), sharex=True)
-    for k, ((_, ep), (c, ls, _)) in enumerate(zip(runs, LINES)):
-        t, p, sp = _path(ep)
+    for k, ((_, ep), (t, p, sp), (c, ls, _)) in enumerate(zip(runs, _paths(runs), LINES)):
         for j, key in enumerate(("x", "y", "h")):
             a = axs[j, 0]
             if k == 0:

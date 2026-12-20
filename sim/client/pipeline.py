@@ -27,10 +27,12 @@ import numpy as np
 from .controller import Command, State
 from .hover import check_config, estimate_hover
 from .state_source import MocapState, circular_stats, wrap_pi
-from .supervisor import Supervisor
+from .supervisor import Supervisor, thrust_acceleration
 from .telemetry import FcTelemetry
 
 NAN = math.nan
+ECHO_FRESH_MS = 300.0          # a thrust the FC reported longer ago says nothing about the acceleration now
+MODE_AGE_MAX_MS = 1500.0       # an FC sends a heartbeat at 1 Hz at least
 
 
 @dataclass
@@ -53,14 +55,15 @@ class EchoMonitor:
     at about one round trip while commands arrive, and grows when the FC holds an old target, has fallen
     back to its own (GUID_TIMEOUT), or sends none.
 
-    While two commands have the same thrust (saturation) the newer one is taken, so an old target is then
-    not recognised; the FC's own GUID_TIMEOUT still applies."""
+    While the commanded thrust does not change (saturation) the FC's target cannot show whether the newest
+    command arrived; it is taken to have. The FC's own GUID_TIMEOUT still applies."""
     keep_ms: float = 1500.0
     tol: float = 2e-5                                # float32 on the way
     sent: deque = field(default_factory=deque)       # (sending time, thrust)
     matched_ms: float | None = None
     first_sent_ms: float | None = None
     seen_rx_ms: float | None = None
+    last_thrust: float | None = None
 
     def on_sent(self, now_ms: float, thrust: float) -> None:
         self.first_sent_ms = now_ms if self.first_sent_ms is None else self.first_sent_ms
@@ -74,7 +77,19 @@ class EchoMonitor:
             return 0.0
         if echo is not None and echo.rx_ms != self.seen_rx_ms:
             self.seen_rx_ms = echo.rx_ms
-            hit = next((ts for ts, th in reversed(self.sent) if abs(echo.thrust - th) < self.tol), None)
+            held, self.last_thrust = echo.thrust == self.last_thrust, echo.thrust
+            near = lambda th: abs(echo.thrust - th) < self.tol            # noqa: E731
+            if held:
+                # A target that did not change only stands for commands that did not change either: whichever later
+                # one happens to be near it proves nothing
+                hit = None
+                for ts, th in self.sent:
+                    if ts > (self.matched_ms if self.matched_ms is not None else math.inf):
+                        if not near(th):
+                            break
+                        hit = ts
+            else:
+                hit = next((ts for ts, th in reversed(self.sent) if near(th)), None)
             if hit is not None and (self.matched_ms is None or hit > self.matched_ms):
                 self.matched_ms = hit
         return now_ms - (self.matched_ms if self.matched_ms is not None else self.first_sent_ms)
@@ -83,7 +98,9 @@ class EchoMonitor:
 class GroundPipeline:
     def __init__(self, tel: FcTelemetry, state: MocapState, law, sup: Supervisor, setpoint_fn, *,
                  rate_hz: float = 50.0, yaw_offset: float = 0.0, delta0: float = 0.0,
-                 require_mode: str | None = "GUIDED"):
+                 require_mode: str | None = "GUIDED", hover: float | None = None):
+        """hover: the hover command measured before handover, for the supervisor's stop prediction (not the law's)."""
+        self.hover = hover
         self.tel, self.state, self.law, self.sup, self.setpoint_fn = tel, state, law, sup, setpoint_fn
         self.dt_nom = 1.0 / rate_hz
         self.yaw_offset, self.delta0 = yaw_offset, delta0
@@ -99,6 +116,13 @@ class GroundPipeline:
         if hasattr(self.law, "reset"):
             self.law.reset()
         self.state.begin(t0_ms)
+
+    def acceleration(self, s: State, now_ms: float) -> tuple | None:
+        """What thrust and gravity do to the vehicle now, NED; None without a recent thrust or a hover command."""
+        e = self.tel.echo
+        if not self.hover or e is None or self.tel.age_ms(e, now_ms) > ECHO_FRESH_MS or not math.isfinite(e.thrust):
+            return None
+        return thrust_acceleration(s, e.thrust / self.hover)
 
     def note_sent(self, tk: Tick) -> None:
         self.echo.on_sent(tk.now_ms, tk.thrust)
@@ -135,11 +159,12 @@ class GroundPipeline:
         if reason is None and lim.echo_timeout_s is not None and echo_ms > lim.echo_timeout_s * 1e3:
             reason = f"commands not arriving: FC target unmatched for {echo_ms / 1e3:.3f} s"
 
-        s = cmd = None
+        s = cmd = acc = None
         fault, clamped, compute_us = None, False, 0.0
         if att is not None and rd.pos is not None:
             s = State(t, rd.pos, rd.vel, att.roll, att.pitch, wrap_pi(att.yaw - self.yaw_offset), att.rate)
-            reason = reason or sup.check(s, sp)
+            acc = self.acceleration(s, now_ms)
+            reason = reason or sup.check(s, sp, acc)
             c0 = time.perf_counter()
             try:
                 cmd = self.law.step(replace(s), replace(sp), dt)       # copies: what a law does to them stays there
@@ -164,6 +189,7 @@ class GroundPipeline:
             "x": pos[0], "y": pos[1], "z": pos[2], "vx": vel[0], "vy": vel[1], "vz": vel[2],
             "roll": s.roll if s else NAN, "pitch": s.pitch if s else NAN, "yaw": s.yaw if s else NAN,
             "p": rate[0], "q": rate[1], "r": rate[2],
+            "ax": acc[0] if acc else NAN, "ay": acc[1] if acc else NAN, "az": acc[2] if acc else NAN,
             "sp_x": sp.pos[0], "sp_y": sp.pos[1], "sp_z": sp.pos[2], "sp_yaw": sp.yaw,
             "sp_vx": sp.vel[0], "sp_vy": sp.vel[1], "sp_vz": sp.vel[2],
             "sp_ax": sp.acc[0], "sp_ay": sp.acc[1], "sp_az": sp.acc[2],
@@ -233,21 +259,27 @@ class HandoverWindow:
                 "mocap_age_ms": self.mc_age[-1] if self.mc_age else None,
                 "att_age_max_ms": max(self.att_age) if self.att_age else None,
                 "yaw_fc": self.tel.att.yaw if self.tel.att else None, "fc_mode": self.tel.mode,
+                "mode_age_ms": None if self.tel.mode_rx_ms is None or self.t1_ms is None else self.t1_ms - self.tel.mode_rx_ms,
                 "mode_changed": len(self.tel.mode_changes) > self.modes,
                 "clock": self.tel.clock.status()}
 
 
 def handover_problems(h: dict, mc: dict, sup: Supervisor, *, expect_deg: float | None = None,
                       planned_xy=None, tol_m: float | None = None, margin: dict | None = None,
-                      max_speed_ms: float = 0.3, need_thrust: bool = True) -> list[str]:
+                      max_speed_ms: float = 0.3, need_thrust: bool = True, need_mode: str | None = "GUIDED") -> list[str]:
     """Why the law must not take over now, [] if nothing speaks against it.
 
     h: HandoverWindow.result(); mc: state_source.mocap settings; planned_xy / tol_m: where the vehicle
     should be; margin: Supervisor.reference_margin() of the task from the measured position; need_thrust: the law
-    is told the hover command measured here (controller.hover_thrust fc_out)."""
+    is told the hover command measured here (controller.hover_thrust fc_out); need_mode: the FC's mode has to be
+    this one (None: any, as long as it is known)."""
     lim, out = sup.lim, []
     if h["mocap_fault"]:
         out.append(f"mocap fault: {h['mocap_fault']}")
+    if h["fc_mode"] is None or h["mode_age_ms"] is None or h["mode_age_ms"] > MODE_AGE_MAX_MS:
+        out.append("the FC's mode is not known (no heartbeat)")       # then a pilot who takes over is not seen either
+    elif need_mode and h["fc_mode"] != need_mode:
+        out.append(f"the FC is in {h['fc_mode']}, not {need_mode}")
     if h["mode_changed"]:
         out.append(f"the FC changed its mode during the window (now {h['fc_mode']})")
     if need_thrust and not h["fc_thrust"]["ok"]:

@@ -216,7 +216,7 @@ class SimLink:
         while self.q and self.q[0][0] <= now:
             rx, seq, kind, f = self.q.popleft()
             if tel is not None:
-                tel.on_seq((1, 1), seq)
+                tel.on_seq((1, 1), seq, rx)
             out.append((rx, kind, f))
         return out
 

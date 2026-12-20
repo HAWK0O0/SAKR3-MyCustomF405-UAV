@@ -51,7 +51,8 @@ Commands count where they were sent (all computed ones in a shadow session). Who
   rtt_*_ms, tel_loss_frac   round trip of TIMESYNC, MAVLink messages lost by sequence number: statistics of the
                       link's whole life, handover window included
   link_up_*, link_down_*    emulated link only (link.csv): one-way delay and loss of every frame during the loop
-  lat_*_ms            SITL: state sample at the FC to the command applied there (metrics.json)
+  lat_*_ms            SITL: state sample at the FC (ground clock: the attitude used) to the command applied there
+                      (metrics.json)
   mocap_age_*_ms      now - capture time of the newest sample, per step
   mocap_loss_frac     1 - samples arrived / (nominal rate * time), first step left out
   mocap_none_frac     share of steps without a new sample; mocap_rejected   samples refused as jumps
@@ -59,7 +60,6 @@ Standard library, numpy and pandas only: it also runs where there is no pymavlin
 """
 from __future__ import annotations
 
-import inspect
 import io
 import json
 import math
@@ -93,7 +93,7 @@ COLUMNS = (
 )
 FLAGS, TEXTS = ("sent", "clamped", "fault"), ("fc_mode", "reason")
 INFO = ("source", "run_id", "batch", "path", "task", "law", "law_args", "mass_kg", "derate", "seed", "hover_thrust",
-        "duration_s", "move", "limits", "status", "reason", "landed", "scenario", "mocap_rate_hz", "passes", "laws", "inputs")
+        "duration_s", "move", "limits", "status", "reason", "landed", "scenario", "mocap_rate_hz", "passes", "laws", "inputs", "law_limits")
 #  source  "sitl" | "model" (fast model) | "vehicle" | "practice" (the simulated vehicle of the ground program)
 #  status  completed | trip | takeover | refused | shadow | error
 #  laws    what the shadow_<name>_* columns stand for: {name: {"law", "args"}}
@@ -158,27 +158,27 @@ def _moving(info: dict, tab: pd.DataFrame) -> tuple[float, float] | None:
     return float(t[max(on[0] - 1, 0)]), float(t[min(on[-1] + 1, len(t) - 1)])
 
 
-def _law_arg(law: str, args: dict, name: str):
-    """A setting of the law: as given, else its constructor's default; None if it has none or cannot be loaded."""
-    if name in args:
-        return args[name]
+def law_limits(law: str, args: dict | None) -> dict | None:
+    """The limits the law states (attribute `limits`), for runs whose manifest does not have them yet. None: unknown."""
     try:
-        from client.laws import resolve
-        p = inspect.signature(resolve(law).__init__).parameters.get(name)
+        from client.laws import make_law
+        return make_law({"law": law, "args": args or {}}, 0.5, {"value_kg": 1.0, "source": "not flown"})[1]["limits"]
     except Exception:                                     # noqa: BLE001 - a law that is not on this computer
         return None
-    return None if p is None or p.default is inspect.Parameter.empty else p.default
 
 
 def _limits(info: dict) -> dict:
+    """The law's own limits or the supervisor's, the smaller ones. A law that states none may keep to some that
+    nobody here knows: then NaN, for a share of 0 % would be a claim."""
     s = (info.get("scenario") or {}).get("safety") or {}
     tilt, lo, hi = [s.get("max_tilt_deg")], [s.get("thrust_min")], [s.get("thrust_max")]
     if info.get("law"):
-        args = info.get("law_args") or {}
-        tilt.append(_law_arg(info["law"], args, "max_tilt_deg"))
-        tl = _law_arg(info["law"], args, "thrust_limits")
-        if tl is not None:
-            lo.append(tl[0]), hi.append(tl[1])
+        own = info.get("law_limits") or law_limits(info["law"], info.get("law_args"))
+        if own is None:
+            return dict.fromkeys(("tilt_deg", "thr_min", "thr_max"), math.nan)
+        tilt.append(own.get("tilt_deg"))
+        if own.get("thrust"):
+            lo.append(own["thrust"][0]), hi.append(own["thrust"][1])
     pick = lambda f, v: f([float(x) for x in v if x is not None], default=math.nan)   # noqa: E731
     return {"tilt_deg": pick(min, tilt), "thr_min": pick(max, lo), "thr_max": pick(min, hi)}
 
@@ -267,7 +267,8 @@ def load_sitl(rd: str | Path) -> Episode:
             "task": sc.get("name"), "law": ctl.get("law"), "law_args": ctl.get("args") or {},
             "mass_kg": veh.get("mass_kg"), "derate": veh.get("derate"), "seed": man.get("seed", (sc.get("run") or {}).get("seed")),
             "hover_thrust": hand.get("hover_thrust"), "status": status, "reason": reason, "landed": bool(man.get("landed")),
-            "scenario": sc, "inputs": (man.get("law") or {}).get("inputs"), "mocap_rate_hz": sc["state_source"]["mocap"]["rate_hz"] if ss.get("type") == "mocap" else None}
+            "scenario": sc, "inputs": (man.get("law") or {}).get("inputs"), "law_limits": (man.get("law") or {}).get("limits"),
+            "mocap_rate_hz": sc["state_source"]["mocap"]["rate_hz"] if ss.get("type") == "mocap" else None}
     events = []
     if loop.get("trip"):
         events.append({"t": float(loop["trip_t"]), "kind": "takeover" if kind == "takeover" else "trip", "reason": loop["trip"]})

@@ -104,7 +104,7 @@ class GroundFlight:
             raise HandoverRefused("handover refused: " + "; ".join(why))
         law = hover_from(h["fc_thrust"])
         self.pipe = GroundPipeline(tel, self.mstate, law, self.sup, sp_fn, rate_hz=rate, yaw_offset=yaw_offset,
-                                   delta0=delta0)
+                                   delta0=delta0, hover=h["fc_thrust"]["mean"])
         return {"origin": origin, "yaw_ctl": yaw_ctl, "yaw_fc": h["yaw_fc"], "fc_thrust": h["fc_thrust"],
                 "origin_ekf": tel.lpn.pos if tel.lpn else None}
 
@@ -118,6 +118,7 @@ class GroundFlight:
         self.t0_ground = self.res.t0_ms
         for row in self.res.rows:                                  # the analysis works on the FC clock
             row["t_ms"] = self.stream.fc_ms(row["ground_ms"])
+        self.stream.offsets = self.stream.offsets[-1:]             # from here on the newest one
         self.res.t0_ms = self.stream.fc_ms(self.t0_ground)
         return self.res
 

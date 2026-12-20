@@ -35,6 +35,12 @@ stopping height as well: ArduCopter's BRAKE shapes the vertical velocity the sam
 D_set_pos_target_from_climb_rate_ms(0) with BRAKE_MODE_DECEL_RATE and PSC_D_JERK). These are models of a
 working BRAKE, which needs a valid position estimate on the FC; they say nothing about a lost link.
 
+The acceleration of the moment goes on until BRAKE acts, so it is carried through the delay (v + a * delay)
+where the caller knows it (the ground loop: thrust_acceleration, from the measured attitude and the thrust the
+FC reports). Left out, a vehicle that leans outwards or sinks with too little thrust goes further than
+predicted. Against 34 stops logged in SITL, reached minus predicted: at most 1.05 m horizontally and 0.42 m in
+height without it, 0.56 m and 0.13 m with it; on average the prediction is 0.25 m too far and 0.03 m too far.
+
 The FC-side protections stay active underneath (GUID_TIMEOUT, ANGLE_MAX, failsafes).
 """
 from __future__ import annotations
@@ -43,14 +49,22 @@ import math
 import numbers
 from dataclasses import dataclass
 
-from .controller import Command, State
+from .controller import Command, G, State
+
+
+def thrust_acceleration(s: State, thrust_ratio: float) -> tuple[float, float, float]:
+    """NED acceleration [m/s^2] from the thrust and gravity alone; thrust_ratio: thrust / hover thrust."""
+    f, cr, cp = G * thrust_ratio, math.cos(s.roll), math.cos(s.pitch)
+    sr, sp, cy, sy = math.sin(s.roll), math.sin(s.pitch), math.cos(s.yaw), math.sin(s.yaw)
+    return -f * (cr * sp * cy + sr * sy), -f * (cr * sp * sy - sr * cy), G - f * cr * cp
 
 
 def brake_stop_point(pos, vel, accel_max: float = 7.5, jerk_max: float = 5.0, delay_s: float = 0.1,
-                     dt: float = 0.01, t_max: float = 10.0) -> tuple[float, float]:
-    """Where BRAKE stops, horizontal NE [m]: jerk-limited first-order velocity shaping (see module doc)."""
-    pn, pe = pos[0] + vel[0] * delay_s, pos[1] + vel[1] * delay_s
-    vn, ve = vel
+                     dt: float = 0.01, t_max: float = 10.0, acc=(0.0, 0.0)) -> tuple[float, float]:
+    """Where BRAKE stops, horizontal NE [m]: jerk-limited first-order velocity shaping (see module doc).
+    acc: the acceleration that goes on during delay_s."""
+    pn, pe = (p + v * delay_s + 0.5 * a * delay_s ** 2 for p, v, a in zip(pos, vel, acc))
+    vn, ve = (v + a * delay_s for v, a in zip(vel, acc))
     an, ae = 0.0, 0.0
     kpa = jerk_max / accel_max
     t = 0.0
@@ -71,9 +85,9 @@ def brake_stop_point(pos, vel, accel_max: float = 7.5, jerk_max: float = 5.0, de
 
 
 def brake_stop_alt(alt: float, climb: float, accel_max: float = 7.5, jerk_max: float = 5.0,
-                   delay_s: float = 0.1) -> float:
-    """Where BRAKE stops vertically [m], climb rate up-positive. Same shaping as the horizontal one."""
-    return brake_stop_point((alt, 0.0), (climb, 0.0), accel_max, jerk_max, delay_s)[0]
+                   delay_s: float = 0.1, acc: float = 0.0) -> float:
+    """Where BRAKE stops vertically [m], climb rate and acceleration up-positive. Same shaping as the horizontal one."""
+    return brake_stop_point((alt, 0.0), (climb, 0.0), accel_max, jerk_max, delay_s, acc=(acc, 0.0))[0]
 
 
 FENCES = ("circle", "rect")
@@ -185,11 +199,11 @@ class Supervisor:
                     f"(FC yaw vs mocap yaw)")
         return None
 
-    def stop_point(self, pos, vel) -> tuple[float, float, float]:
-        """Where a BRAKE commanded now would stop: x, y (state frame) and altitude."""
-        lim = self.lim
-        sx, sy = brake_stop_point(pos[:2], vel[:2], lim.brake_accel, lim.brake_jerk, lim.brake_delay_s)
-        return sx, sy, brake_stop_alt(-pos[2], -vel[2], lim.brake_accel, lim.brake_jerk, lim.brake_delay_s)
+    def stop_point(self, pos, vel, acc=None) -> tuple[float, float, float]:
+        """Where a BRAKE commanded now would stop: x, y (state frame) and altitude. acc: NED, None = not known."""
+        b, a = (self.lim.brake_accel, self.lim.brake_jerk, self.lim.brake_delay_s), acc or (0.0, 0.0, 0.0)
+        sx, sy = brake_stop_point(pos[:2], vel[:2], *b, acc=a[:2])
+        return sx, sy, brake_stop_alt(-pos[2], -vel[2], *b, acc=-a[2])
 
     def fence_distance(self, x: float, y: float) -> float:
         """Distance of a point to the nearest side of the fence the vehicle's centre may use, > 0 inside."""
@@ -208,7 +222,7 @@ class Supervisor:
                "t_worst_s": 0.0}
         for i in range(n + 1):
             sp = setpoint_fn(i * dt)
-            sx, sy, sa = self.stop_point(sp.pos, sp.vel)
+            sx, sy, sa = self.stop_point(sp.pos, sp.vel, sp.acc)
             alt = -sp.pos[2]
             d = self.fence_distance(sx, sy)
             if d < out["fence_stop_m"]:
@@ -218,13 +232,14 @@ class Supervisor:
             out["alt_stop_m"] = min(out["alt_stop_m"], sa - lim.alt_min_m, lim.alt_max_m - sa)
         return out
 
-    def check(self, s: State, sp=None) -> str | None:
-        """Reason to trip on this state, else None. sp: the reference, for track_err_max_m."""
+    def check(self, s: State, sp=None, acc=None) -> str | None:
+        """Reason to trip on this state, else None. sp: the reference, for track_err_max_m; acc: the vehicle's
+        acceleration NED, for the predicted stop (None: taken as zero)."""
         lim = self.lim
         fault = self.state_fault(s)
         if fault:
             return fault
-        sn, se = brake_stop_point(s.pos[:2], s.vel[:2], lim.brake_accel, lim.brake_jerk, lim.brake_delay_s)
+        sn, se, a_stop = self.stop_point(s.pos, s.vel, acc)
         if lim.fence_type == "circle":
             r = math.hypot(s.pos[0] - self.centre[0], s.pos[1] - self.centre[1])
             r_stop = math.hypot(sn - self.centre[0], se - self.centre[1])
@@ -237,11 +252,8 @@ class Supervisor:
                     f"outside x [{x0:.2f}, {x1:.2f}], y [{y0:.2f}, {y1:.2f}]")
         if not lim.alt_min_m <= s.alt <= lim.alt_max_m:
             return f"altitude {s.alt:.2f} m outside [{lim.alt_min_m}, {lim.alt_max_m}]"
-        if lim.alt_stop_check:
-            a_stop = brake_stop_alt(s.alt, -s.vel[2], lim.brake_accel, lim.brake_jerk, lim.brake_delay_s)
-            if not lim.alt_min_m <= a_stop <= lim.alt_max_m:
-                return (f"altitude {s.alt:.2f} m, predicted stop {a_stop:.2f} m outside "
-                        f"[{lim.alt_min_m}, {lim.alt_max_m}]")
+        if lim.alt_stop_check and not lim.alt_min_m <= a_stop <= lim.alt_max_m:
+            return f"altitude {s.alt:.2f} m, predicted stop {a_stop:.2f} m outside [{lim.alt_min_m}, {lim.alt_max_m}]"
         if lim.track_err_max_m is not None and sp is not None:
             err = math.dist(s.pos, sp.pos)
             if err > lim.track_err_max_m:

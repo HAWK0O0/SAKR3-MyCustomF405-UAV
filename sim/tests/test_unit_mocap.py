@@ -495,7 +495,7 @@ def test_labels_name_the_mocap_runs():
     assert texts[3]["en"] == "motion capture, 100 Hz, 10 ms delay, frame turned 30°, yaw error 15° from 8 s"
     # a refused handover is its own cause, not "run failed"
     summ = {"outcome": "error", "reason": "handover refused: heading offset 45.0 deg, expected 30.0"}
-    assert labels.causes(summ, [], None) == [{"id": "refused", "name": labels.L("动捕交接被拒", "mocap handover refused")}]
+    assert labels.causes(summ, [], None) == [{"id": "refused", "name": labels.L("交接被拒", "handover refused")}]
     assert labels.causes({"outcome": "error", "reason": "x"}, [], None)[0]["id"] == "error"
 
 

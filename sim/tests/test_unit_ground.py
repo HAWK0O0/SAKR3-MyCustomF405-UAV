@@ -23,7 +23,7 @@ from client.controller import Command, PDPositionController, Setpoint, State  # 
 from client.law_manager import LawManager  # noqa: E402
 from client.pipeline import EchoMonitor, GroundPipeline, HandoverWindow, handover_problems  # noqa: E402
 from client.state_source import MocapSample, MocapState  # noqa: E402
-from client.supervisor import SafetyLimits, Supervisor, brake_stop_alt, brake_stop_point  # noqa: E402
+from client.supervisor import SafetyLimits, Supervisor, brake_stop_alt, brake_stop_point, thrust_acceleration  # noqa: E402
 from client.telemetry import FcTelemetry  # noqa: E402
 from runner.link_sim import Channel, msg_id, split_frames  # noqa: E402
 from runner.scenario import load_scenario  # noqa: E402
@@ -91,6 +91,38 @@ def test_telemetry_ignores_old_messages_and_counts_losses():
     tel.feed("ATTITUDE", dict(time_boot_ms=50, roll=0, pitch=0, yaw=0, rollspeed=0, pitchspeed=0, yawspeed=0),
              130_100 + OFF)
     assert tel.clock.resets == 1 and tel.att.fc_ms == 50               # after a reboot the old data are gone
+
+
+def test_losses_in_one_block_and_overtaken_messages():
+    for gap in (1, 127, 128, 200, 255, 256, 300, 400, 900):            # 5 ms apart, the counter goes round after 1.28 s
+        tel = FcTelemetry()
+        for i in [*range(1000), *range(1000 + gap, 2000 + gap)]:
+            tel.on_seq((1, 1), i % 256, 5.0 * i)
+        assert tel.seq_lost == gap, (gap, tel.seq_lost)
+    tel = FcTelemetry()
+    for i in (0, 1, 3, 2, 4, 6, 7, 5, 8):                              # overtaken, not lost
+        tel.on_seq((1, 1), i, 5.0 * i)
+    assert tel.seq_lost == 0
+
+
+def test_telemetry_goes_on_when_the_fc_clock_goes_round():
+    tel, w = FcTelemetry(), WRAP_MS
+    n = sum(tel.feed("ATTITUDE", dict(time_boot_ms=t % w, roll=0, pitch=0, yaw=0, rollspeed=0, pitchspeed=0, yawspeed=0),
+                     t - w + OFF + 10) for t in np.arange(w - 1000, w + 1000, 20.0))
+    assert n == 100 and abs(tel.age_ms(tel.att, 980 + OFF + 30) - 20) < 1e-3, (n, tel.age_ms(tel.att, 980 + OFF + 30))
+
+
+def test_a_held_target_proves_no_newer_command():
+    ec = lambda rx, th: SimpleNamespace(rx_ms=rx, thrust=th)           # noqa: E731
+    e = EchoMonitor()
+    for i in range(60):                                                # commands scatter; some equal the one held since 400 ms
+        e.on_sent(i * 20.0, 0.5 + (0.0 if i % 7 == 6 else 1e-3 * (i % 5 + 1)))
+        age = e.check(i * 20.0 + 1, ec(i * 20.0, 0.5 + (0.0 if min(i, 20) % 7 == 6 else 1e-3 * (min(i, 20) % 5 + 1))))
+    assert age > 700, age
+    e = EchoMonitor()
+    for i in range(100):                                               # the law's thrust does not change: nothing to object to
+        e.on_sent(i * 20.0, 0.9)
+        assert e.check(i * 20.0 + 1, ec(i * 20.0, 0.9)) <= 21
 
 
 def test_echo_age_counts_from_the_command_the_fc_repeats():
@@ -187,7 +219,8 @@ def test_pipeline_notices_commands_that_do_not_arrive():
 
 class FakeLink:
     """An FC that changes its mode on command, except for the commands that get lost. Time is made up."""
-    def __init__(self, lost=0, pilot=None, mode="GUIDED", lands_after_ms=3000.0):
+    def __init__(self, lost=0, pilot=None, mode="GUIDED", lands_after_ms=3000.0, silent=(0.0, 0.0)):
+        self.silent = silent
         self.now, self.lost, self.pilot, self.mode, self.lands = 1000.0, lost, pilot, mode, lands_after_ms
         self.tel, self.cmds, self.landing = FcTelemetry(), [], None
         self.m = self
@@ -207,7 +240,8 @@ class FakeLink:
         if self.mode == "LAND" and self.landing is None:
             self.landing = self.now
         armed = self.landing is None or self.now - self.landing < self.lands
-        self.tel.feed("HEARTBEAT", {"mode": self.mode, "armed": armed}, self.now)
+        if not self.silent[0] < self.now < self.silent[1]:
+            self.tel.feed("HEARTBEAT", {"mode": self.mode, "armed": armed}, self.now)
 
     def pump_until(self, t):
         self.now = t
@@ -232,8 +266,48 @@ def test_brake_and_land_are_repeated_until_confirmed_and_yield_to_a_pilot():
         assert mode == "LOITER" and max(t for t, _ in link.cmds) < 1500       # the pilot's from then on
         link, _, mode = after("land", 60.0, mode="BRAKE", pilot=(2000.0, "BRAKE"))
         assert mode == "BRAKE" and len(link.cmds) == 1                        # also back to a mode that was ours
+        # the link is gone for 10 s, meanwhile the pilot takes over: nothing is sent into the dark, nothing afterwards
+        link, rows, mode = after("hold_fallback", 4.0, lost=99, silent=(1000.0, 11_000.0), pilot=(5000.0, "LOITER"))
+        assert mode == "LOITER" and max(t for t, _ in link.cmds) <= 1000 + gl.HB_FRESH_MS
+        # gone, and nobody took over: BRAKE as soon as it is back, held 4 s from then on
+        link, rows, mode = after("hold_fallback", 4.0, lost=2, silent=(1000.0, 11_000.0))
+        assert mode is None and link.mode == "BRAKE" and 15_000 < link.now < 15_600
     finally:
         gl.ground_ms = real
+
+
+def test_a_slow_law_and_a_stall_at_the_end_are_no_completion():
+    from client import ground_loop as gl
+    real = (gl.ground_ms, gl.mav.send_attitude_target)
+    sent = []
+    try:
+        def fly(step_ms, duration=2.0, stall=None):
+            link = FakeLink()
+            link.drain = link.heartbeat = link.timesync = lambda *a: None
+            gl.ground_ms, gl.mav.send_attitude_target = (lambda: link.now), (lambda *a: sent.append(a[1:5]))
+            link.tel.feed("ATTITUDE", dict(time_boot_ms=0, roll=0.1, pitch=0, yaw=0.7, rollspeed=0, pitchspeed=0, yawspeed=0), 1000.0)
+            def tick(now):
+                t = now - 1000.0
+                link.now += stall[1] if stall and t >= stall[0] and not done.append(1) and len(done) == 1 else step_ms
+                return SimpleNamespace(row={"att_age_ms": 20.0, "reason": "", "fault": False}, reason=None, owner_mode=None,
+                                       cmd=Command(0, 0, 0, 0.5), yaw_fc=0.0, thrust=0.5)
+            done = []
+            link.tel.clock.on_stamp(0.0, 1000.0)
+            pipe = SimpleNamespace(start=lambda t: None, tick=tick, note_sent=lambda tk: None, sup=site()[1], hover=0.6)
+            keep = link.pump_until
+            link.pump_until = lambda t: keep(max(t, link.now))
+            return gl.GroundLoop(link, pipe, log=lambda s: None).run(duration)
+        sent.clear()
+        assert fly(1.0).end_reason == "duration" and len(sent) == 101
+        sent.clear()
+        r = fly(250.0)
+        assert r.trip == "controller fault: the step took 250 ms"
+        assert sent == [(0.0, 0.0, 0.7, 0.6)]                          # not the law's: level, hover thrust, ahead of BRAKE
+        r = fly(1.0, stall=(1900.0, 400.0))
+        assert r.trip and "stalled" in r.trip or "the step took" in r.trip
+        assert labels.trip_kind("loop stalled: no step for 3.99 s (limit 0.3 s)") == "stall" and labels.trip_kind(r.trip) == "fault"
+    finally:
+        gl.ground_ms, gl.mav.send_attitude_target = real
 
 
 def test_a_run_on_a_computer_that_was_too_slow_is_void():
@@ -256,11 +330,15 @@ def test_handover_window_and_its_refusals():
     sc, sup = site()
     mc = sc["state_source"]["mocap"]
 
-    def window(stream=None, echo=True):
+    def window(stream=None, echo=True, mode="GUIDED"):
         tel = FcTelemetry()
+        beat = lambda t: mode and tel.feed("HEARTBEAT", {"mode": mode, "armed": True}, t + OFF)       # noqa: E731
+        beat(-100)
         w = HandoverWindow(tel, MocapState(stream or Stream(), mc, 0.15))
         for i in range(50):
             feed_att(tel, i * 20)
+            if i % 5 == 0:
+                beat(i * 20)
             if echo:
                 feed_att(tel, i * 20, kind="ATTITUDE_TARGET", thrust=0.50 + 0.001 * (i % 2))
             w.tick(i * 20 + OFF + 12)
@@ -277,6 +355,9 @@ def test_handover_window_and_its_refusals():
     assert "hover thrust estimate refused" in has(window(echo=False))
     assert handover_problems(window(echo=False), mc, sup, **ok, need_thrust=False) == []     # not used, not needed
     assert "too few mocap samples" in has(window(Stream(stop_ms=-1e9)))
+    assert "mode is not known" in has(window(mode=None))               # then a pilot's takeover would not be seen either
+    assert "the FC is in LOITER, not GUIDED" in has(window(mode="LOITER"))
+    assert handover_problems(window(mode="LOITER"), mc, sup, **ok, need_mode=None) == []       # only watching
 
 
 # ---------------------------------------------------------------- fence
@@ -292,6 +373,12 @@ def test_rect_fence_and_predicted_stops():
     assert "tracking error" in sup.check(st(0.9, 0, -1.0, (0, 0, 0)), Setpoint((0.0, 0.0, -1.0), 0.0))
     x, _ = brake_stop_point((0, 0), (1.0, 0))
     assert 1.4 < x < 1.8 and abs(brake_stop_alt(1.0, -0.5) - (1.0 - brake_stop_point((0, 0), (0.5, 0))[0])) < 1e-9
+    lean = State(0.0, (0, 0, -1.0), (0, 0.5, 0), math.radians(20), 0.0, 0.0, (0.0, 0.0, 0.0))        # right wing down: to +y
+    a = thrust_acceleration(lean, 1.0)
+    assert abs(a[0]) < 1e-9 and 3.0 < a[1] < 3.7 and 0 < a[2] < 1.0
+    assert sup.stop_point(lean.pos, lean.vel, a)[1] > sup.stop_point(lean.pos, lean.vel)[1] + 0.4
+    sink = st(0, 0, -0.9, (0, 0, 0.2))                                 # 20 % too little thrust: it will not stop in time
+    assert sup.check(sink) is None and "predicted stop" in sup.check(sink, None, thrust_acceleration(sink, 0.8))
     raises(ValueError, SafetyLimits, fence_type="rect", text="fence_rect_m")
     raises(ValueError, SafetyLimits, fence_type="rect", fence_rect_m=[-1, 1, -0.3, 0.3], body_radius_m=0.35,
            text="nothing left")

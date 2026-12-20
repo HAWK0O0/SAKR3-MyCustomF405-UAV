@@ -56,6 +56,7 @@ from client.outer_loop import STATE_HZ, request_streams
 from client.state_source import MocapSample, wrap_pi
 
 MOCAP_SEED_TAG = 0x40CA
+MIN_STEP_MS = 1.0               # client/mocap_io.DEFAULTS min_step_ms
 TRUTH_TAU_S = 10.0                       # pull of the rebuilt position towards SIM_STATE's coarse one
 LATLON_TO_M = 0.011131884502145034       # ArduPilot LOCATION_SCALING_FACTOR: m per 1e-7 deg latitude
 PAIR_MS = 1.0                            # SIM_STATE stamp to LOCAL_POSITION_NED, at most (same loop)
@@ -314,6 +315,7 @@ class GroundSitlMocapStream(SitlMocapStream):
         rep = cfg["reported_latency_s"]
         self.reported_ms = self.delay_ms if rep == "exact" else 1e3 * (cfg["assumed_latency_s"] if rep is None else rep)
         self._last_rx = -math.inf
+        self.offsets: list[tuple[float, float]] = []          # (ground time, offset), once per control step
         self._queue: deque = deque()                          # (rx ground ms, MocapSample on the ground clock)
 
     def start(self) -> None:
@@ -332,8 +334,11 @@ class GroundSitlMocapStream(SitlMocapStream):
             self.fault = self.fault or f"truth link: {type(e).__name__}: {e}"
 
     def fc_ms(self, g_ms: float) -> float:
-        """FC time of a ground time, through the direct link: the reference the analysis uses."""
-        return g_ms - self.map.offset
+        """FC time of a ground time, through the direct link: the reference the analysis uses. With the offset of
+        that moment: the simulator's clock slips against real time by some ms when the computer is busy."""
+        if not self.offsets:
+            return g_ms - self.map.offset
+        return g_ms - float(np.interp(g_ms, *zip(*self.offsets)))
 
     def begin(self, t0_ms: float) -> None:
         self.t0_ms = self.fc_ms(t0_ms)
@@ -342,12 +347,18 @@ class GroundSitlMocapStream(SitlMocapStream):
         self._drain()
         if self.map.offset is None:
             return []
+        self.offsets.append((t_ms, self.map.offset))
         while self.pending:
             rel_fc, smp = self.pending.popleft()
             rx = rel_fc + self.map.offset
             if self.jitter_ms > 0:
                 rx += self.rng_jit.exponential(self.jitter_ms)
-            rx = self._last_rx = max(rx, self._last_rx)
+            rx = max(rx, self._last_rx)
+            if rx - self._last_rx < MIN_STEP_MS:              # held up together: the newest one counts, as in MocapInput
+                if not self._queue:
+                    continue
+                self._queue.pop()
+            self._last_rx = rx
             self._queue.append((rx, MocapSample(rx - self.reported_ms, smp.pos, smp.yaw, smp.vel)))
         out = []
         while self._queue and self._queue[0][0] <= t_ms:

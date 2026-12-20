@@ -25,9 +25,11 @@ from .outer_loop import LoopResult
 from .pipeline import GroundPipeline
 
 REPEAT_MS = 200.0          # the fallback command is repeated this often until it is confirmed
-HB_FRESH_MS = 1500.0       # ... while the FC said GUIDED no longer ago than this. A pilot's switch in this
+HB_FRESH_MS = 300.0        # ... while the FC said GUIDED no longer ago than this. A pilot's switch in this
                            # window is not seen yet: FcLink.request_rates asks for heartbeats at 10 Hz (an FC
                            # sends 1 Hz by itself) to keep that window at ~0.1 s plus the link's delay
+THRUST_OFF = 0.05          # thrust this far from the hover thrust (a share of it): 0.5 m/s^2 up or down
+CONFIRM_MAX_S = 120.0      # give up waiting for the confirmation after this long (an FC that is never heard again)
 
 
 class GroundLoop:
@@ -59,6 +61,8 @@ class GroundLoop:
         res.t0_ms = t0                                   # ground clock; run.py replaces it by the FC's time
         n_text = len(tel.texts)
         k, hb, echo_rx = 0, -1e12, None
+        sup_lim = pipe.sup.lim
+        att_lim = sup_lim.att_timeout_s if sup_lim.att_timeout_s is not None else sup_lim.state_timeout_s
         while True:
             due = t0 + k * self.period
             link.pump_until(due)
@@ -71,6 +75,10 @@ class GroundLoop:
                 k += miss
             k += 1
             t = (now - t0) / 1e3
+            stall_s = sup_lim.state_timeout_s
+            if k > 1 and late > stall_s * 1e3:           # before the duration: a stall that runs past the end is no completion
+                res.trip, res.trip_t = f"loop stalled: no step for {late / 1e3:.2f} s (limit {stall_s:g} s)", t
+                break
             if t > duration_s:
                 res.end_reason = "duration"
                 break
@@ -78,9 +86,13 @@ class GroundLoop:
             tk = pipe.tick(now)
             row = tk.row
             row.update(late_ms=late, dropped=dropping, wall_s=t)
+            took = ground_ms() - now
+            if tk.reason is None and row["att_age_ms"] + took > att_lim * 1e3:       # what it computed from is too old by now
+                tk.reason = row["reason"] = f"controller fault: the step took {took:.0f} ms"
+                row["fault"] = True
             if tk.reason is None and not dropping:
                 mav.send_attitude_target(link.m, tk.cmd.roll, tk.cmd.pitch, tk.yaw_fc, tk.thrust,
-                                         int(tel.clock.to_fc(now)))
+                                         int(tel.clock.to_fc(now)) % (1 << 32))
                 pipe.note_sent(tk)
                 row["sent"] = True
             if tk.owner_mode is None and not dropping:
@@ -107,33 +119,58 @@ class GroundLoop:
             if self.step_hook:
                 self.step_hook(t)
         res.wall_s = res.fc_s = (ground_ms() - t0) / 1e3
+        if res.trip and not res.fc_owned:
+            self._neutral()
         if res.trip:
             self.log(f"ground loop stopped at t={res.trip_t:.2f}: {res.trip}")
         return res
 
+    def _neutral(self) -> None:
+        """Level, with the hover thrust measured before handover, one step before the fallback mode is commanded.
+        ArduCopter's BRAKE (and any other height-holding mode) starts its height control from the throttle and the
+        acceleration of the moment. After a law that gave too little thrust its integrator needs about 1 s to find
+        the hover again, and in SITL the vehicle sank 0.95 m meanwhile, however early the loop had tripped. One step
+        puts the throttle right; if the thrust was far off, five let the acceleration die down as well (0.1 m
+        further at 1 m/s)."""
+        link, tel, hover = self.link, self.link.tel, self.pipe.hover
+        if not hover or tel.att is None or tel.mode != "GUIDED":
+            return
+        far_off = tel.echo is not None and abs(tel.echo.thrust / hover - 1.0) > THRUST_OFF
+        t, yaw = ground_ms(), tel.att.yaw
+        for k in range(5 if far_off else 1):
+            if tel.mode != "GUIDED":                     # somebody took over meanwhile
+                return
+            mav.send_attitude_target(link.m, 0.0, 0.0, yaw, hover, int(tel.clock.to_fc(ground_ms())) % (1 << 32))
+            link.pump_until(t + (k + 1) * self.period)
+
     # ------------------------------------------------------------------ after the loop
     def hold_fallback(self, seconds: float, t0_ms: float, hook=None) -> tuple[list[dict], str | None]:
-        """After a trip: command the fallback mode until the FC confirms it, watch for `seconds`.
+        """After a trip: command the fallback mode until the FC confirms it, then watch for `seconds`. While the
+        link is down there is nothing to confirm, so the command goes out as soon as it is back.
         Returns (rows like outer_loop.monitor, the mode if somebody else took over meanwhile)."""
-        return self._command(self.fallback_mode, ("GUIDED",), seconds, t0_ms, hook)
+        return self._command(self.fallback_mode, ("GUIDED",), CONFIRM_MAX_S, t0_ms, hook, hold_s=seconds)
 
     def land(self, seconds: float, t0_ms: float, hook=None) -> tuple[list[dict], str | None]:
         """After the loop: LAND until the FC confirms it, then until the vehicle is disarmed, `seconds` at most."""
         return self._command("LAND", ("GUIDED", self.fallback_mode), seconds, t0_ms, hook, until_disarmed=True)
 
     def _command(self, mode: str, ours: tuple[str, ...], seconds: float, t0_ms: float, hook,
-                 until_disarmed: bool = False) -> tuple[list[dict], str | None]:
+                 until_disarmed: bool = False, hold_s: float | None = None) -> tuple[list[dict], str | None]:
         """Command `mode` again and again until a heartbeat reports it: any single command can be lost. ours: the
-        modes it may replace because this client set them; every other one is somebody else's, and nothing is sent."""
+        modes it may replace because this client set them; every other one is somebody else's, and nothing is sent.
+        Nothing is sent either while the last heartbeat is old: who has the vehicle is not known then.
+        `seconds`: the longest this takes; hold_s: end this long after the confirmation."""
         rows, confirmed, last_cmd = [], False, -1e12
         link, tel = self.link, self.link.tel
-        start = ground_ms()
-        while (now := ground_ms()) < start + seconds * 1e3:
+        start = end = ground_ms()
+        end += seconds * 1e3
+        while (now := ground_ms()) < end:
             if tel.mode not in (None, mode, *(() if confirmed else ours)):
                 self.log(f"FC is in {tel.mode}: not commanded by this client")
                 return rows, tel.mode
             if tel.mode == mode and not confirmed:
                 confirmed = True
+                end = end if hold_s is None else min(end, now + hold_s * 1e3)
                 self.log(f"{mode} confirmed after {(now - start) / 1e3:.2f} s")
             fresh = tel.mode_rx_ms is not None and now - tel.mode_rx_ms <= HB_FRESH_MS
             if not confirmed and fresh and now - last_cmd >= REPEAT_MS:

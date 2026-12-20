@@ -123,10 +123,12 @@ class FcClock:
         return 0.5 * min(s[1] for s in self._sync) if self._sync else math.inf
 
     def to_ground(self, fc_ms: float) -> float:
+        """fc_ms: as FcTelemetry keeps it, the uint32 wrap undone."""
         off = self.offset
-        return math.nan if off is None else self.one_way.unwrap(float(fc_ms)) + off
+        return math.nan if off is None else float(fc_ms) + off
 
     def to_fc(self, g_ms: float) -> float:
+        """Without the uint32 wrap; a message to the FC needs it modulo 2^32."""
         off = self.offset
         return math.nan if off is None else g_ms - off
 

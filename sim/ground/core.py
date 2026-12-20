@@ -68,8 +68,8 @@ class TaskMargin:
     def __init__(self, sup, fn, duration: float, dt: float = 0.1):
         self.sup, self.pts = sup, []
         for i in range(int(round(duration / dt)) + 1):
-            p, v, _ = fn(i * dt)
-            self.pts.append((p, sup.stop_point(p, v), i * dt))
+            p, v, a = fn(i * dt)
+            self.pts.append((p, sup.stop_point(p, v, a), i * dt))
 
     def at(self, origin) -> dict:
         lim, o = self.sup.lim, origin
@@ -221,7 +221,7 @@ class Core:
         self.ref = Reference(h["pos"], wrap_pi(h["yaw_fc"] - delta), self.task)
         self.laws = self._build_laws(hover, "the FC's own thrust in the hover just before" if prior == "fc_out" else "laws.hover_thrust")
         self.pipe = GroundPipeline(self.tel, self.state, self.laws, C.supervisor(self.cfg, h["pos"]), self.ref,
-                                   rate_hz=self.rate, yaw_offset=delta, delta0=delta, require_mode=None)
+                                   rate_hz=self.rate, yaw_offset=delta, delta0=delta, require_mode=None, hover=th["mean"])
         self.pipe.start(self.t0_ms)
         self.engaged = {"ground_ms": now, "origin": list(self.ref.origin), "yaw": self.ref.yaw, "hover_thrust": hover,
                         "delta0_deg": h["delta0_deg"], "sd_deg": h["sd_deg"], "fc_thrust": {k: th[k] for k in ("ok", "sd", "n", "expected")}, "task": self.cfg["task"]["name"],
@@ -240,7 +240,7 @@ class Core:
         mc, tk = self.cfg["mocap"], self.cfg["task"]
         why = handover_problems(h, mc, self.sup, expect_deg=mc["offset_expect_deg"], planned_xy=tk["handover_xy_m"],
                                 tol_m=tk["handover_tol_m"], margin=self.task_margin.at(h["pos"]) if h["pos"] else None,
-                                need_thrust=self.cfg["laws"]["hover_thrust"] == "fc_out")
+                                need_thrust=self.cfg["laws"]["hover_thrust"] == "fc_out", need_mode=None)
         self.problems = why
         if self.phase == "align":
             self._engage(now, h)

@@ -31,7 +31,6 @@ keeps them in <run dir>/diagnosis.json together with the analysis version they w
 """
 from __future__ import annotations
 
-import inspect
 import json
 import math
 import re
@@ -54,17 +53,10 @@ NAN = float("nan")
 
 
 def law_thrust_limits(controller: dict) -> tuple[float, float] | None:
-    """The law's own (min, max) thrust: controller.args.thrust_limits, else the default of its constructor."""
-    args = controller.get("args") or {}
-    if "thrust_limits" in args:
-        lo, hi = args["thrust_limits"]
-        return float(lo), float(hi)
-    from client.laws import resolve
-    p = inspect.signature(resolve(controller["law"]).__init__).parameters.get("thrust_limits")
-    if p is None or p.default is inspect.Parameter.empty:
-        return None
-    lo, hi = p.default
-    return float(lo), float(hi)
+    """The law's own (min, max) thrust, as the law states it; None if it states none."""
+    from analysis.episode import law_limits
+    own = (law_limits(controller["law"], controller.get("args")) or {}).get("thrust")
+    return (float(own[0]), float(own[1])) if own else None
 
 
 def settings_timeline(base: dict, events_applied: list[dict]) -> list[tuple[float, dict]]:

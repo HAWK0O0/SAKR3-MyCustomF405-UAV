@@ -91,7 +91,7 @@ class FcLink:
         rx = ground_ms()
         if msg.get_type() == "BAD_DATA":
             return
-        self.tel.on_seq((msg.get_srcSystem(), msg.get_srcComponent()), msg.get_seq())
+        self.tel.on_seq((msg.get_srcSystem(), msg.get_srcComponent()), msg.get_seq(), rx)
         f = to_fields(self.m, msg)
         if f is None:
             return

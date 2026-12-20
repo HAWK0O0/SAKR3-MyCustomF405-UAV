@@ -168,14 +168,14 @@ class MavLink:
             while (msg := self.m.recv_msg()) is not None:
                 rx = now_ms()
                 self._lock_messages(self.m)
-                got = self._fields(msg, tel)
+                got = self._fields(msg, tel, rx)
                 if got:
                     out.append((rx, *got))
         except Exception as e:                          # noqa: BLE001 - a broken link must not end the recording
             self._drop(str(e) or type(e).__name__)
         return out
 
-    def _fields(self, msg, tel) -> tuple[str, dict] | None:
+    def _fields(self, msg, tel, rx) -> tuple[str, dict] | None:
         from client.fc_link import to_fields
         kind = msg.get_type()
         if kind == "BAD_DATA" or kind.startswith("UNKNOWN"):
@@ -185,7 +185,7 @@ class MavLink:
             self.seen.add(msg.get_srcSystem())
             return None
         if tel is not None:
-            tel.on_seq((msg.get_srcSystem(), msg.get_srcComponent()), msg.get_seq())
+            tel.on_seq((msg.get_srcSystem(), msg.get_srcComponent()), msg.get_seq(), rx)
         if kind == "PARAM_VALUE":
             return kind, {"param_id": msg.param_id, "param_value": float(msg.param_value)}
         if kind == "AUTOPILOT_VERSION":
