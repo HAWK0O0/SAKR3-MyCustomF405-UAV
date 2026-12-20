@@ -350,6 +350,8 @@ python -m ground.bridge_sitl --instance 0                                # SITL'
 python -m ground shadow --telemetry --fc udpin:127.0.0.1:14550
 ```
 
+The page then warns that the mocap's time stamps run too fast: they do, take-off is simulated at 10x.
+
 ## Scenarios and batches (M3)
 
 A **scenario** is `scenarios/defaults.yaml` overridden by a scenario file (deep merge). Keys are strict,
