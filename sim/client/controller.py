@@ -1,6 +1,6 @@
 """Outer-loop interface types and the PD test controller.
 
-The interface every outer-loop law implements (later including RuleForge laws):
+The interface every outer-loop law implements, wherever it comes from:
 
     cmd = law.step(state, setpoint, dt)
 

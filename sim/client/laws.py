@@ -16,7 +16,7 @@ instance inputs (args may not replace a measurement) and of facts only the simul
 scenario objects. The manifest records each input with its source.
 
 controller.law is a short name from REGISTRY or a "package.module:ClassName" path, so new laws
-(later the RuleForge ones) plug in without changing the runner. The run manifest records the
+plug in without changing the runner. The run manifest records the
 class and the SHA-256 of its source file.
 """
 from __future__ import annotations
