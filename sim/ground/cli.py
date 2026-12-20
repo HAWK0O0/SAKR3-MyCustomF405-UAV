@@ -47,7 +47,8 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("check", help="pre-flight checklist, read-only")
     common(p), inputs(p)
     p.add_argument("--axes", action="store_true", help="ask for three moves by hand (propellers off) and check the axes")
-    p.add_argument("--session", metavar="DIR", help="judge a recorded session instead of live data")
+    p.add_argument("--session", metavar="DIR", help="judge a recorded session instead of live data; with --axes: look for the three moves "
+                                                    "in it (recordings of `check --axes` always)")
     p = sub.add_parser("replay", help="compute a recorded session again, compare, play it back")
     common(p, live=False)
     p.add_argument("session")
@@ -117,7 +118,7 @@ def _live(a, cfg: dict, mode: str, link, src, *, clock=None, manifest=None, auto
         if not a.quiet or text.startswith("  [") or "session:" in text:
             print(text, flush=True)
     lv = Live(cfg, "record" if mode == "check" else mode, link, src, folder=folder, view=view, clock=clock, auto=auto, log=log,
-              manifest={"command": a.cmd, "note": a.note, **(manifest or {})})
+              manifest={"command": a.cmd, "note": a.note, "axes": mode == "check" and bench, **(manifest or {})})
     if mode == "check":
         from .checks import Collector
         col = Collector(lv.core)
@@ -130,14 +131,15 @@ def _live(a, cfg: dict, mode: str, link, src, *, clock=None, manifest=None, auto
     finally:
         if view:
             view.close()
-    return _report(lv.core, col, folder) if col else 0
+    code = _report(lv.core, col, folder) if col else 0
+    return 1 if lv.writer.error else code
 
 
 def _report(core, col, folder: Path) -> int:
     from .checks import as_json, evaluate, table
     items = evaluate(core, col)
-    (folder / "check.json").write_bytes(json.dumps(as_json(items), indent=1).encode())
     print("\n" + table(items))
+    (folder / "check.json").write_bytes(json.dumps(as_json(items), indent=1).encode())
     return int(any(i.verdict == "fail" for i in items))
 
 
@@ -192,7 +194,8 @@ def _check_session(a) -> int:
     def on_row(now, row, core):
         if not found:
             found.append(Collector(core))
-            found[0].ask_moves(lambda s: None)
+            if a.axes or ses["manifest"].get("axes"):      # in a flight the climb would be taken for a move
+                found[0].ask_moves(lambda s: None)
         late = ses["ticks"][len(found[0].rows)].get("late_ms", math.nan)
         found[0].on_row(now, {**row, "late_ms": late})
     core, _ = replay(ses, cfg, on_row=on_row)

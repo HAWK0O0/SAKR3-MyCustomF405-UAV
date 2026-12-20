@@ -29,8 +29,10 @@ goes into body_yaw_deg.
 Time. All samples are stamped with their capture time on the ground clock, in one of two ways (`clock`):
   source   the frame's own time t_ms plus the smallest (receive time - latency - t_ms) of the last 10 s
            (client/clock.OffsetFilter). Keeps the even spacing of the cameras, whenever the frames arrive. Needs
-           a t_ms that marks the capture, in ms. Never later than `latency` would say; a t_ms in another unit
-           makes the samples look old, which stops a law instead of misleading it. Frames without t_ms: as below
+           a t_ms that marks the capture, in ms. Never later than `latency` would say. Frames without t_ms: as
+           below. A t_ms in a coarser unit (s) makes the samples look old, which stops a law; in a finer one
+           (us, 100 ns) every stamp silently becomes what `latency` says. Both are noticed: the source's clock
+           has to run as fast as the ground clock (`clock_rate`, counted as `clock_off` if it does not)
   latency  receive time - reported latency - transport_ms. Every delay on the way that is not reported moves the
            stamp, and with it the velocity, which is a difference of positions: a frame 1 ms late at 0.7 m/s and
            a 10 Hz low-pass is a velocity error of 0.04 m/s. Frames read in one go after a pause get nearly the
@@ -54,6 +56,7 @@ from .telemetry import quat_to_euler
 REJECTS = ("bad_packet", "other_body", "duplicate", "out_of_order", "untracked", "nan", "zero", "bad_quat",
            "frozen", "out_of_range")          # why a frame was not used; one count each
 CLOCKS = ("latency", "source")
+RATE_MS, RATE_TOL = 5_000.0, 0.01              # the source's clock is compared over this long; off by more: not in ms
 DEFAULTS = {                                   # every key ground/site.yaml may set, with a neutral value
     "body_id": None, "axes": ["x", "-y", "-z"], "origin_m": [0.0, 0.0, 0.0], "body_yaw_deg": 0.0,
     "marker_to_centre_m": [0.0, 0.0, 0.0], "clock": "latency", "default_latency_ms": 0.0, "transport_ms": 0.0,
@@ -93,6 +96,8 @@ def parse_frame(raw: dict, rx_ms: float) -> MocapFrame:
     """A received JSON object as a MocapFrame; ValueError / TypeError if it is not one."""
     if not isinstance(raw, dict):
         raise ValueError("not a JSON object")
+    if not isinstance(raw.get("id"), (int, str, type(None))):
+        raise ValueError(f"id {raw['id']!r}: a number or a text expected")
     pos, scale = _one_of(raw, {"pos_mm": 1e-3, "pos_m": 1.0}, "position")
     quat, order = _one_of(raw, {"quat_wxyz": (0, 1, 2, 3), "quat_xyzw": (3, 0, 1, 2)}, "quaternion")
     vel, vscale = _one_of(raw, {"vel_mm_s": 1e-3, "vel_m_s": 1.0}, "velocity", required=False)
@@ -201,10 +206,12 @@ class MocapInput:
         self.map = FrameMap(c["axes"], c["origin_m"], c["body_yaw_deg"], c["marker_to_centre_m"])
         self.source, self.on_frame = source, on_frame
         self.fault: str | None = None
-        self.count: dict[str, int] = defaultdict(int)     # received, used, lost, source_resets, no_latency, bunched + REJECTS
+        self.count: dict[str, int] = defaultdict(int)     # received, used, lost, source_resets, no_latency, bunched, clock_off + REJECTS
         self.body = c["body_id"]                          # None: the first tracked body is taken and kept
         self.bodies: dict = {}                            # every id seen -> name
         self.filter = OffsetFilter()
+        self.clock_rate: float | None = None              # speed of the source's clock, 1 = the ground clock's; None: not known yet
+        self._rate: tuple | None = None                   # (start, smallest rx - t_ms) of this stretch, and of the one before
         self.last: dict | None = None                     # newest used: t_ms, rx_ms, pos, rpy, latency_ms
         self.rx_ms: float | None = None                   # newest frame of our body, used or not
         self.reject: str | None = None                    # why the newest frame of our body was not used
@@ -226,7 +233,7 @@ class MocapInput:
             if isinstance(raw, (str, bytes)):
                 raw = json.loads(raw)
             fr = parse_frame(raw, rx_ms)
-        except (ValueError, TypeError, KeyError, OverflowError):
+        except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
             self.count["bad_packet"] += 1
             return None
         if fr.body is not None:
@@ -254,7 +261,7 @@ class MocapInput:
             if not (back or far or self._older >= self.OLDER_RUN):
                 return "duplicate" if new == last else "out_of_order"
             self.count["source_resets"] += 1
-            self.filter = OffsetFilter()
+            self.filter, self._rate = OffsetFilter(), None
         elif fr.frame is not None and self._frame is not None:
             self.count["lost"] += fr.frame - self._frame - 1
         self._older = 0
@@ -290,6 +297,7 @@ class MocapInput:
         t = sent
         if fr.src_ms is not None:
             off = self.filter.update(fr.src_ms, sent)
+            self._measure_rate(fr.rx_ms - self.filter.unwrap(fr.src_ms), fr.rx_ms)
             if self.cfg["clock"] == "source":
                 t = self.filter.unwrap(fr.src_ms) + off
         smp = MocapSample(t, pos, wrap_pi(rpy[2]), None if fr.vel is None else self.map.vector(fr.vel))
@@ -305,6 +313,18 @@ class MocapInput:
             return smp
         self._queue.append((fr.rx_ms, smp))
         return smp
+
+    def _measure_rate(self, offset: float, rx_ms: float) -> None:
+        """The smallest offset belongs to the frame that waited least, so late frames do not matter; between two
+        stretches of RATE_MS it moves by what the source's clock gains or loses."""
+        start, low, before = self._rate or (rx_ms, offset, None)
+        if rx_ms - start < RATE_MS:
+            self._rate = (start, min(low, offset), before)
+            return
+        if before:
+            self.clock_rate = 1.0 - (low - before[1]) / (start - before[0])
+            self.count["clock_off"] += abs(self.clock_rate - 1.0) > RATE_TOL
+        self._rate = (rx_ms, offset, (start, low))
 
     def pump(self, now_ms: float) -> int:
         """Take in what the source has received by now. Call it as often as possible: a frame is stamped
@@ -334,9 +354,9 @@ class MocapInput:
     def stats(self) -> dict:
         n = self.count
         ours = n["received"] - n["bad_packet"] - n["other_body"]
-        return {**{k: n[k] for k in ("received", "used", "lost", "source_resets", "no_latency", "bunched", *REJECTS)},
+        return {**{k: n[k] for k in ("received", "used", "lost", "source_resets", "no_latency", "bunched", "clock_off", *REJECTS)},
                 "lost_frac": n["lost"] / (ours + n["lost"]) if ours + n["lost"] else 0.0,
-                "body": self.body, "bodies": {str(k): v for k, v in self.bodies.items()}}
+                "clock_rate": self.clock_rate, "body": self.body, "bodies": {str(k): v for k, v in self.bodies.items()}}
 
 
 # ---------------------------------------------------------------- sources
@@ -374,7 +394,7 @@ class UdpSource:
                 if line.strip():
                     try:
                         out.append((rx, json.loads(line)))
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         out.append((rx, line.decode("utf-8", "replace")[:500]))
 
     def close(self) -> None:

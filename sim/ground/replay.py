@@ -94,24 +94,33 @@ def law_difference(rows: list[dict], other: list[dict]) -> dict:
     return out
 
 
+PAGE_SAMPLES = 45_000                     # MAX in view.html: the page drops the oldest of more
+
+
 def messages(ses: dict, cfg: dict | None = None, law: str | None = None) -> list[dict]:
-    """The session as the page's messages, all at once: the page plays them at any speed."""
+    """The session as the page's messages, all at once: the page plays them at any speed. A session of more than
+    half an hour is thinned out, so that the page can hold all of it."""
     cfg = cfg or ses["manifest"]["config"]
+    thin = -(-len(ses["ticks"]) // (2 * PAGE_SAMPLES)) or 1
     t0 = ses["ticks"][0]["ground_ms"] if ses["ticks"] else 0.0
     out = [hello(cfg, ses["manifest"]["mode"], ses["manifest"]["tx_level"], t0, str(ses["dir"]), replay=True)]
-    mon, next_ms, n_ev = None, -math.inf, 0
+    mon, next_ms, n_ev, n, n_st = None, -math.inf, 0, 0, 0
 
     def on_sample(core, now):
-        nonlocal mon, next_ms, n_ev
+        nonlocal mon, next_ms, n_ev, n, n_st
         mon = mon or Monitor(core)
         if now >= next_ms:
             next_ms = now + 200.0
             mon.update(now)
-            out.append({"k": "st", "ms": now, **mon.status, "warnings": mon.warnings})
+            if n_st % thin == 0:
+                out.append({"k": "st", "ms": now, **mon.status, "warnings": mon.warnings})
+            n_st += 1
         for ms, kind, text in core.events[n_ev:]:
             out.append({"k": "ev", "ms": ms, "kind": kind, "text": text})
         n_ev = len(core.events)
-        out.append(sample(core, now))
+        if n % thin == 0:
+            out.extend(sample(core, now))
+        n += 1
     replay(ses, cfg, law=law, on_sample=on_sample)
     return out
 

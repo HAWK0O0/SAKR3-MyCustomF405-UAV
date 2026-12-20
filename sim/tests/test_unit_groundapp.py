@@ -2,7 +2,7 @@
 hardware: frame conversion, bad mocap data, session files and a crash, exact replay, that nothing can be
 transmitted, status and checklist, the simulated hardware end to end.
 
-    python sim/tests/test_unit_groundapp.py            Linux or Windows; without pymavlink two tests are skipped
+    python sim/tests/test_unit_groundapp.py            Linux or Windows; without pymavlink some tests are skipped
 """
 from __future__ import annotations
 
@@ -31,10 +31,11 @@ from client.mocap_io import (FrameMap, MocapInput, ReplaySource, SimSource, UdpS
 from client.state_source import MocapState  # noqa: E402
 from client.telemetry import quat_to_euler  # noqa: E402
 from ground import bridge_nokov, cli, config, now_ms, session, simworld  # noqa: E402
-from ground.checks import Collector, evaluate  # noqa: E402
+from ground.checks import Collector, _quietest, evaluate  # noqa: E402
 from ground.link import LEVELS, MavLink, WireLock, WriteRefused, load  # noqa: E402
 from ground.live import FastClock, Live  # noqa: E402
 from ground.replay import compare, law_difference, messages, replay  # noqa: E402
+from ground.status import Monitor  # noqa: E402
 
 TMP = SIM / "_tmp" / f"test_groundapp_{os.getpid()}"
 GROUND = SIM / "ground"
@@ -138,9 +139,9 @@ def test_units_orders_and_unreadable_frames():
     assert math.isnan(parse_frame(packet(1, pos_mm=[None, 0, 0]), 0.0).pos[0])
     m = MocapInput({"body_id": 1})
     for bad in ("{not json", "[1, 2]", {"frame": 1}, packet(1, pos_mm=[1, 2]), packet(1, pos_m=[0, 0, 1]), packet(1, quat_xyzw="abc"),
-                {**packet(1), "frame": "x"}, 7):
+                {**packet(1), "frame": "x"}, 7, packet(1, id=["SAKR3"]), packet(1, id={"n": 1}), "[" * 200_000):
         assert m.feed(bad, 1.0) is None
-    assert m.count["bad_packet"] == 8 and m.count["used"] == 0
+    assert m.count["bad_packet"] == 11 and m.count["used"] == 0
     raises(ValueError, MocapInput, {"bodyid": 1}, text="unknown")
     raises(ValueError, MocapInput, {"clock": "gps"}, text="clock")
 
@@ -206,6 +207,28 @@ def test_capture_time_from_the_source_survives_late_and_bunched_frames():
     assert m.feed(packet(1, latency_ms=None), 1e5).t_ms == 1e5 - 8 and m.count["no_latency"] == 1
 
 
+def test_a_time_stamp_that_is_not_in_ms_is_noticed():
+    def run(unit, pause=False, seconds=21):
+        rng, m, last = np.random.default_rng(1), MocapInput({"body_id": 1, "clock": "source"}), 0.0
+        for k in range(100 * seconds):
+            if k % 50 == 7:                                      # some are lost
+                continue
+            rx = max(2e5 + 10.0 * k + 5 + rng.exponential(6.0), last)
+            if pause and 490 <= k < 590:                         # this computer stood still for a second
+                rx = 2e5 + 5_905.0
+            last = rx
+            m.feed(packet(k, t_ms=unit * (1e4 + 10.0 * k)), rx)
+        return m
+    for unit in (1.0, 1.0001):                                   # clocks of two computers differ by far less than 0.01 %
+        for pause in (False, True):
+            m = run(unit, pause)
+            assert abs(m.clock_rate - unit) < 2e-3 and m.count["clock_off"] == 0, (unit, pause, m.clock_rate)
+    for unit in (1e3, 1e4, 1e-3, 1.03):                          # us, 100 ns, s, frames counted at the wrong rate
+        m = run(unit)
+        assert abs(m.clock_rate / unit - 1) < 2e-3 and m.count["clock_off"] >= 2, (unit, m.clock_rate)
+    assert run(1e3, seconds=9).clock_rate is None
+
+
 def test_udp_replay_and_the_nokov_skeleton():
     src = UdpSource(0, now_ms)
     out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -215,6 +238,11 @@ def test_udp_replay_and_the_nokov_skeleton():
     while len(got) < 3 and time.perf_counter() - t0 < 2:
         got += src.read(now_ms())
     assert [g[1] if isinstance(g[1], str) else g[1]["frame"] for g in got] == [1, 2, "garbage {"] and got[0][0] <= now_ms()
+    out.sendto(b"[" * 60_000, src.address)                       # nested too deep for the parser
+    t0 = time.perf_counter()
+    while not (got := src.read(now_ms())) and time.perf_counter() - t0 < 2:
+        pass
+    assert len(got) == 1 and got[0][1] == "[" * 500
     src.close()
     r = ReplaySource([[10.0, packet(1)], [20.0, packet(2)], [30.0, packet(3)]])
     assert len(r.read(5.0)) == 0 and len(r.read(20.0)) == 2 and len(r.read(99.0)) == 1
@@ -230,8 +258,10 @@ def test_settings_are_strict_and_agree_with_the_simulation():
     cfg = config.load()
     for s, text in (("safety.fence=1", "unknown setting"), ("mocap.rate_hz=fast", "does not fit"), ("fc.source_system=255", "never")[:2],
                     ("mocap.axes=[x, y, -z]", "left-handed"), ("laws.active=x", "laws.active"), ("task.name=x", "task.name"),
-                    ("safety.fence_rect_m=[-1, 1, -0.3, 0.3]", "nothing left"), ("tasks.figure8={type: trajectory, duration_s: 20.0}", "duration_s")):
+                    ("safety.fence_rect_m=[-1, 1, -0.3, 0.3]", "nothing left"), ("tasks.figure8={type: trajectory, duration_s: 20.0}", "duration_s"),
+                    *((f"laws.hover_thrust={v}", "between 0 and 1") for v in ("0", "1", "1.2", "-0.5", "52", ".nan", "true", "null", "fc", "[0.5]"))):
         raises((ValueError, KeyError), config.load, None, [s], text="255" if "255" in s else text)
+    assert config.load(None, ["laws.hover_thrust=0.52"])["laws"]["hover_thrust"] == 0.52
     assert config.load(None, ["mocap.body_id=7", "check.duration_s=5"])["mocap"]["body_id"] == 7
     load = lambda f: yaml.safe_load((SIM / "scenarios" / "indoor" / f).read_text(encoding="utf-8"))          # noqa: E731
     site = load("_site.yaml")
@@ -263,13 +293,13 @@ def test_placeholders_are_marked_in_both_places():
 
 # ---------------------------------------------------------------- simulated flights
 class Script:
-    """In the place of the page: presses buttons at given times [(t_s, text)]."""
+    """In the place of the page: presses buttons at given times [(t_s, text)]. got: what the page received."""
 
     def __init__(self, presses):
-        self.todo, self.n = list(presses), 0
+        self.todo, self.n, self.got = list(presses), 0, []
 
     def publish(self, msg):
-        json.dumps(msg, allow_nan=False)
+        self.got.append(json.loads(json.dumps(msg, allow_nan=False)))
 
     def take_commands(self):
         self.n += 1
@@ -278,12 +308,25 @@ class Script:
         return out
 
 
-def fly(name, seconds, mode="shadow", faults="typical", sets=(), auto=True, bench=False, seed=1, sim_sets=(), hook=None, presses=()):
+class Altered:
+    """A mocap source whose frames are changed on the way: change(raw) -> raw."""
+    fd = None
+
+    def __init__(self, src, change):
+        self.src, self.change, self.close = src, change, src.close
+
+    def read(self, now_ms):
+        return [(rx, self.change(raw)) for rx, raw in self.src.read(now_ms)]
+
+
+def fly(name, seconds, mode="shadow", faults="typical", sets=(), auto=True, bench=False, seed=1, sim_sets=(), hook=None, presses=(), change=None,
+        save=True):
     cfg = config.load(None, sets)
     clk = FastClock(5_000.0)
     _, link, src = simworld.make(config.load(None, sim_sets), clk.now(), faults, seed, bench)
+    src = Altered(src, change) if change else src
     f = folder(name)
-    lv = Live(cfg, mode, link, src, folder=f, view=Script(presses), clock=clk, auto=auto, log=lambda s: None)
+    lv = Live(cfg, mode, link, src, folder=f if save else None, view=Script(presses), clock=clk, auto=auto, log=lambda s: None)
     if hook:
         lv.on_row.append(lambda now, row: hook(lv, now, row))
     lv.run(seconds)
@@ -322,7 +365,7 @@ def test_simulated_flight_end_to_end_and_exact_replay():
     assert max(abs(a["cmd_thrust"] - b["shadow_pd_noff_thrust"]) for a, b in zip(run2[50:], run[50:])) < 1e-7     # the same law (as float32)
     msgs = messages(ses)
     assert msgs[0]["k"] == "hello" and msgs[0]["replay"] and sum(m["k"] == "s" for m in msgs) == len(ticks) // 2 + len(ticks) % 2
-    assert any("plan" in m for m in msgs) and json.dumps(msgs, allow_nan=False)
+    assert sum(m["k"] == "plan" for m in msgs) == 1 and json.dumps(msgs, allow_nan=False)
 
 
 def test_laws_are_switched_only_while_holding():
@@ -342,10 +385,14 @@ def test_laws_are_switched_only_while_holding():
 
 def test_the_weighed_mass_reaches_only_a_law_that_asks():
     entry = "laws.list={pd: {law: pd}, heavy: {law: 'test_unit_groundapp:_Heavy'}}"
-    lv, _ = fly("mass", 1, sets=[entry])
-    assert lv.core.law_info["heavy"]["inputs"]["mass_kg"]["value_kg"] == 1.30 and "mass_kg" not in lv.core.law_info["pd"]["inputs"]
-    raises(ValueError, fly, "mass", 1, sets=[entry, "vehicle.weighed_mass.value_kg=null"], text="needs the weighed mass")
-    raises(ValueError, config.load, None, ["vehicle.weighed_mass.source=null"], text="source")
+    raises(ValueError, fly, "mass", 1, sets=[entry], text="needs the weighed mass")                  # nobody has weighed it yet
+    assert not (TMP / "mass").exists()
+    weighed = "vehicle.weighed_mass={value_kg: 1.42, source: 'scale, 2027-01-10'}"
+    lv, _ = fly("mass", 1, sets=[entry, weighed])
+    assert lv.core.law_info["heavy"]["inputs"]["mass_kg"]["value_kg"] == 1.42 and "mass_kg" not in lv.core.law_info["pd"]["inputs"]
+    raises(ValueError, config.load, None, [weighed, "vehicle.weighed_mass.value_kg=1.5"], text="source")            # not with the old source
+    raises(ValueError, config.load, None, ["vehicle.weighed_mass.source=scale"], text="value_kg is missing")
+    raises(KeyError, config.load, None, ["vehicle.weighed_mass.kg=1.5"], text="unknown setting")
 
 
 class _Heavy:
@@ -356,6 +403,29 @@ class _Heavy:
 
     def step(self, state, setpoint, dt):
         return self.u
+
+
+class _Fails(_Heavy):
+    WANTS = ()
+
+    def __init__(self, hover_thrust):
+        super().__init__(hover_thrust, None)
+        self.n = 0
+
+    def step(self, state, setpoint, dt):
+        self.n += 1
+        return self.u if self.n <= 100 else 1 / 0
+
+
+def test_no_command_of_a_law_that_was_not_run_is_recorded():
+    lv, f = fly("fails", 22, sets=["laws.active=bad", "laws.list={bad: {law: 'test_unit_groundapp:_Fails'}, pd: {law: pd}}"])
+    rows = [r for r in session.read(f)["ticks"] if r["fault"]]
+    assert len(rows) > 200 and all(math.isnan(r["cmd_thrust"]) for r in rows)
+    assert len({r["shadow_pd_roll"] for r in rows}) > 0.9 * len(rows)         # the other law goes on, nothing old is repeated
+    row = lv.core.tick(lv.core.row["ground_ms"] + 20)
+    assert math.isfinite(row["shadow_pd_roll"])
+    lv.core.tel.att = None                                                    # the FC was restarted: no state, no law is run
+    assert math.isnan(lv.core.tick(row["ground_ms"] + 20)["shadow_pd_roll"])
 
 
 def test_engaging_without_what_a_law_needs_is_refused():
@@ -400,6 +470,34 @@ def test_inputs_are_written_before_the_steps_made_of_them():
     assert w.error and not s["manifest"]["closed"] and len(s["fc"]) == 1 and not s["ticks"]
 
 
+def test_a_recording_that_stops_is_shown_and_ends_with_an_error():
+    said = []
+
+    def hook(lv, now, row):
+        lv.log = said.append
+        if len(lv.view.got) and lv.core.row["t"] >= 2 and not lv.writer.error:
+            lv.writer._f["fc"].close()                                        # in the place of a full disk
+            while not lv.writer.error:
+                time.sleep(0.01)
+    lv, f = fly("full", 6, mode="record", hook=hook)
+    states = [m for m in lv.view.got if m["k"] == "st"]
+    assert all(any(w["id"] == "recording" for w in m["warnings"]) for m in states[-15:]) and not states[0]["warnings"]
+    assert any(m["k"] == "ev" and "RECORDING STOPPED" in m["text"] for m in lv.view.got)
+    assert any(s.startswith("  [") and "RECORDING STOPPED" in s for s in said) and "NOT COMPLETE" in said[-1]     # shown with --quiet as well
+    man = session.read(f)["manifest"]
+    assert not man["closed"] and "closed file" in man["write_error"] and lv.writer._q.empty()
+    old, args = session.SessionWriter._csv, ["sim", "--fast", "--duration", "2", "--no-view", "--quiet", "--out"]
+    assert cli.main([*args, str(folder("full2"))]) == 0
+
+    def full(self, rows):
+        raise OSError(28, "No space left on device")
+    try:
+        session.SessionWriter._csv = full
+        assert cli.main([*args, str(folder("full3"))]) == 1
+    finally:
+        session.SessionWriter._csv = old
+
+
 def test_numbers_come_back_bit_by_bit():
     w = session.SessionWriter(folder("bits"), {"mode": "record"})
     vals = {"a": 0.1 + 0.2, "b": math.nan, "c": math.inf, "d": np.float64(1 / 3), "n": 3, "reason": "x, \"y\"\nz", "fault": True}
@@ -415,23 +513,39 @@ def test_numbers_come_back_bit_by_bit():
 
 
 # ---------------------------------------------------------------- nothing can be transmitted
+WORDS = ("set_attitude_target", "set_position_target", "set_mode", "arducopter_arm", "param_set", "set_actuator", "manual_control", "rc_channels_override",
+         "mission_", "takeoff", "motors_armed", "set_servo", "reboot_autopilot")
+COMMANDERS = ("client/mav.py", "client/ground_loop.py", "client/outer_loop.py", "ground/bridge_sitl.py", "sakr3.py")
+SENDERS = {                                                                   # the only files that may call a ..._send, and which
+    "ground/link.py": {"heartbeat_send", "timesync_send", "command_long_send", "param_request_read_send"},
+    "client/fc_link.py": {"heartbeat_send", "timesync_send", "command_long_send"},                          # command_long: message rates
+    "ground/simworld.py": {"heartbeat_send", "attitude_send", "local_position_ned_send", "attitude_target_send", "sys_status_send", "statustext_send",
+                           "timesync_send", "param_value_send", "autopilot_version_send"}}                  # what the simulated FC reports
+
+
+def commands_in(name: str, source) -> list[str]:
+    """What a python file (path below sim/, text) has to command a vehicle with. tools/make_package.py packs no such file."""
+    nodes = list(ast.walk(ast.parse(source)))
+    names = {n.attr for n in nodes if isinstance(n, ast.Attribute)} | {n.id for n in nodes if isinstance(n, ast.Name)}
+    mods = {a.name for n in nodes if isinstance(n, ast.Import) for a in n.names}
+    for n in nodes:
+        if isinstance(n, ast.ImportFrom):
+            base = ".".join(filter(None, [*Path(name).parts[:-1][:1 if n.level else 0], n.module]))
+            mods |= {base, *(f"{base}.{a.name}" for a in n.names)}
+    return sorted({n for n in names if any(w in n.lower() for w in WORDS)} | mods & {c[:-3].replace("/", ".") for c in COMMANDERS}
+                  | {n for n in names if n.endswith("_send") and n != "_send"} - SENDERS.get(name, set()))
+
+
 def test_no_code_for_commands_exists_in_the_program():
-    """Nothing in ground/ names a way to command the vehicle, and running it loads no module that has one."""
-    words = ("set_attitude_target", "set_position_target", "set_mode", "arducopter_arm", "param_set", "set_actuator", "manual_control", "rc_channels_override",
-             "mission_", "takeoff", "motors_armed", "set_servo", "reboot_autopilot")
-    for p in sorted(GROUND.glob("*.py")):
-        if p.name == "bridge_sitl.py":                                        # a test tool for SITL, a process of its own
-            continue
-        tree = ast.parse(p.read_text(encoding="utf-8"))
-        names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)} | {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-        mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        assert not [n for n in names if any(w in n.lower() for w in words)], p.name
-        assert not mods & {"client.mav", "client.ground_loop", "client.outer_loop", "ground.bridge_sitl"} and not any(m.startswith("runner") for m in mods), p.name
-        sends = {n for n in names if n.endswith("_send") and n != "_send"}
-        allowed = {"heartbeat_send", "timesync_send", "command_long_send", "param_request_read_send"} if p.name == "link.py" else (
-            {"heartbeat_send", "attitude_send", "local_position_ned_send", "attitude_target_send", "sys_status_send", "statustext_send", "timesync_send",
-             "param_value_send", "autopilot_version_send"} if p.name == "simworld.py" else set())      # what the simulated FC reports
-        assert sends <= allowed, (p.name, sends - allowed)
+    """Nothing in ground/ names a way to command the vehicle, and running it loads no module that has one. The package
+    for the site (tools/make_package.py) has no such file at all."""
+    packed = not (SIM / "client/mav.py").exists()
+    for p in sorted(p for d in (("ground", "client", "analysis", "runner") if packed else ("ground",)) for p in (SIM / d).glob("*.py")):
+        name = p.relative_to(SIM).as_posix()
+        if name not in COMMANDERS:                                            # bridge_sitl.py: a test tool for SITL, a process of its own
+            source = p.read_text(encoding="utf-8")
+            assert not commands_in(name, source), (name, commands_in(name, source))
+            assert packed or not re.search(r"^\s*(from|import) runner", source, re.M), name
     code = ("import sys; from ground.cli import main; main(['sim','--fast','--duration','3','--no-view','--quiet','--out',r'%s']); "
             "print([m for m in ('client.mav','client.ground_loop','client.outer_loop','runner.run') if m in sys.modules])" % folder("modules"))
     out = subprocess.run([sys.executable, "-c", code], cwd=SIM, capture_output=True, text=True, check=True).stdout
@@ -443,6 +557,22 @@ def test_no_code_for_commands_exists_in_the_program():
     subs = next(a for a in cli._parser()._actions if a.dest == "cmd").choices
     offered = {str(w) for p in subs.values() for a in p._actions for w in [*a.option_strings, *(a.choices or ())]} | set(subs)
     assert "--telemetry" in offered and not [w for w in offered if re.search("control|arm|send|tx|land|fly|param(?!s)", w)], offered
+
+
+def test_the_package_holds_nothing_that_commands_the_vehicle():
+    if not (SIM / "tools/make_package.py").exists():
+        raise Skip("this is the package")
+    from tools import make_package as mp
+    for name in COMMANDERS:
+        assert commands_in(name, (SIM / name).read_text(encoding="utf-8")), name
+        raises(SystemExit, mp.refuse_commands, {"ground/core.py": b"x = 1", name: (SIM / name).read_bytes()}, text=name)
+    raises(SystemExit, mp.refuse_commands, {"client/new.py": b"def f(m):\n    m.mav.command_long_send(1, 1, 400, 0, 1, 0, 0, 0, 0, 0, 0)"}, text="client/new.py")
+    try:
+        data = mp.files()
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise Skip(f"no git here: {e}")
+    assert "ground/link.py" in data and "client/fc_link.py" in data and not set(COMMANDERS) & set(data)
+    mp.refuse_commands(data)
 
 
 def test_every_message_of_the_dialect_is_refused_except_requests_for_data():
@@ -539,9 +669,54 @@ def _address_of(link, ears):
         return addr
 
 
+def test_a_connection_reset_while_sending_is_opened_again():
+    try:
+        load()
+    except ImportError:
+        raise Skip("no pymavlink")
+    import struct
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(2)
+    link = MavLink({**config.load()["fc"], "address": f"tcp:127.0.0.1:{srv.getsockname()[1]}"}, "telemetry")
+
+    def opened(n):
+        t0 = time.perf_counter()
+        while link.opened < n and time.perf_counter() - t0 < 5:
+            link.read(now_ms())
+            time.sleep(0.01)
+        return link.opened == n
+    assert opened(1)
+    peer = srv.accept()[0]
+    peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    peer.close()                                                              # a reset, not seen by any read()
+    time.sleep(0.1)
+    for k in range(5):
+        link.upkeep(1e6 + 1_000.0 * k)
+    assert link.m is None and "tcp:" in link.error
+    assert opened(2) and link.error is None
+    link.close()
+    srv.close()
+
+
+def test_the_simulated_fc_talks_mavlink_to_another_process():
+    try:
+        load()
+    except ImportError:
+        raise Skip("no pymavlink")
+    ears = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+    for s in ears:
+        s.bind(("127.0.0.1", 0))
+        s.settimeout(0.5)
+    said = []
+    simworld.serve(config.load(), 0.5, "none", 1, f"udpout:127.0.0.1:{ears[0].getsockname()[1]}", ears[1].getsockname(), now_ms, time.sleep, log=said.append)
+    assert ears[0].recv(2048)[:1] == b"\xfd" and json.loads(ears[1].recv(2048))["id"] == 1 and "only requests" in said[-1]
+    for s in ears:
+        s.close()
+
+
 def test_status_of_a_link_that_sends_only_heartbeats():
     from ground.core import Core
-    from ground.status import Monitor
     said = []
     core = Core(config.load(), "record", emit=lambda ms, kind, text: said.append(text))
     mon = Monitor(core, mocap=False)
@@ -555,6 +730,8 @@ def test_status_of_a_link_that_sends_only_heartbeats():
             mon.update(now)
     warned = [t for t in said if "over:" not in t and "LOITER" not in t and t != "start"]
     assert len(warned) == 2 and "nobody asked" in warned[0] and "no message from the flight controller for 3" in warned[1], warned
+    why = mon.status["problems"]                                              # the page shows them in both languages
+    assert any(p["en"] == "the FC's mode is not known (no heartbeat)" for p in why) and all(re.search("[\u4e00-\u9fff]", p["zh"]) for p in why), why
 
 
 # ---------------------------------------------------------------- checklist
@@ -582,6 +759,98 @@ def test_checklist_passes_a_good_bench_and_names_wrong_axes():
     assert nose["Roll and pitch, FC and mocap"].verdict == "fail"
     wrong = bench("bench_body", sets=["mocap.body_id=9"])
     assert wrong["Mocap body"].verdict == "fail" and wrong["Move by hand: up"].verdict == "not measured"
+
+
+def checked(name, seconds, faults="none", asked=None, hook=None, **k):
+    """(live, collector, checklist()) of a short time on the bench, not saved. asked: list that gets what the person is told."""
+    box = []
+
+    def on_row(lv, now, row):
+        if not box:
+            box.append(Collector(lv.core))
+            if asked is not None:
+                box[0].ask_moves(asked.append)
+        box[0].on_row(now, row)
+        if hook:
+            hook(lv, now, row)
+    simworld.FAULTS["own"] = {**simworld.FAULTS["none"], "events": faults} if isinstance(faults, list) else simworld.FAULTS[faults]
+    try:
+        lv, _ = fly(name, seconds, mode="record", faults="own", bench=True, hook=on_row, save=False, **k)
+    finally:
+        del simworld.FAULTS["own"]
+    return lv, box[0], lambda: {i.name: i for i in evaluate(lv.core, box[0])}
+
+
+def test_checklist_knows_every_id_the_fc_takes_for_a_ground_station():
+    lv, _, items = checked("gcs", 2)
+    for lo, hi, verdict in ((255, 0, "ok"), (245, 0, "fail"), (240, 255, "fail"), (240, 244, "ok"), (250, 255, "ok"), (240, 0, "ok"),
+                            (245, None, "fail"), (240, None, "not measured"), (None, None, "not measured")):
+        lv.core.params = {k: float(v) for k, v in (("MAV_GCS_SYSID", lo), ("MAV_GCS_SYSID_HI", hi)) if v is not None}
+        assert items()["Not the FC's ground station"].verdict == verdict, (lo, hi)
+    assert "MAV_GCS_SYSID_HI" in config.load()["fc"]["params_info"]           # otherwise it is never read
+
+
+def test_checklist_judges_roll_and_pitch_each_where_it_is_tilted():
+    lv, col, items = checked("tilt", 2)
+    a = math.radians(20)
+    right, up, up_mirrored, right_mirrored = (a, 0.0, a, 0.0), (0.0, a, 0.0, a), (0.0, a, 0.0, -a), (a, 0.0, -a, 0.0)
+    for tilt, verdict in (([right] * 150 + [up] * 100, "ok"), ([right] * 150 + [up_mirrored] * 100, "fail"), ([right_mirrored] * 50 + [up] * 100, "fail"),
+                          ([right] * 150, "not measured"), ([right] * 150 + [up_mirrored] * 5, "not measured"), ([right_mirrored] * 50, "fail"), ([], "not measured")):
+        col.tilt = tilt
+        assert items()["Roll and pitch, FC and mocap"].verdict == verdict, (verdict, items()["Roll and pitch, FC and mocap"])
+
+
+def test_checklist_sees_time_stamps_and_latencies_that_cannot_be_right():
+    name = "Mocap latency reported"
+    for k, (change, verdict) in enumerate(((lambda r: r, "ok"), (lambda r: {**r, "latency_ms": 0.005}, "fail"), (lambda r: {**r, "latency_ms": 0}, "fail"),
+                                           (lambda r: {**r, "latency_ms": -5.0}, "fail"), (lambda r: {**r, "latency_ms": None if r["frame"] % 10 == 0 else 5.0}, "fail"),
+                                           (lambda r: {**r, "latency_ms": None}, "not measured"))):
+        _, _, items = checked("latency", 3, change=change)
+        assert items()[name].verdict == verdict, (k, items()[name])
+    lv, _, items = checked("us", 16, faults="typical", change=lambda r: {**r, "t_ms": 1e3 * r["t_ms"]})
+    got = items()
+    assert got["Mocap clock"].verdict == "fail" and abs(lv.core.mocap.clock_rate - 1e3) < 2 and got["Mocap delay not reported"].verdict == "not measured"
+    assert any(kind == "warn" and "not in ms" in text for _, kind, text in lv.core.events)
+    _, _, items = checked("us", 16, change=lambda r: {**r, "t_ms": 1e3 * r["t_ms"]}, sets=["mocap.clock=latency"])
+    assert items()["Mocap clock"].verdict == "warn"                           # not used then
+
+
+def test_checklist_sees_silence_at_either_end():
+    for faults, verdict in (([[5, 99, "outage", None]], "fail"), ([[0, 8, "outage", None]], "fail"), ([[0, 3, "outage", None]], "ok"), ([], "ok")):
+        assert checked("silent", 12, faults=faults)[2]()["FC longest gap"].verdict == verdict, faults
+
+
+def test_nobody_is_asked_to_carry_an_armed_vehicle():
+    def hook(lv, now, row):
+        lv.link.w.armed = row["t"] < 6
+    said = []
+    _, _, items = checked("armed", 10, asked=said, hook=hook)
+    assert "motors are armed" in said[0] and said[1].startswith("now move it forward") and len(said) == 2, said
+    assert items()["FC mode"].verdict == "fail" and "armed for a time" in items()["FC mode"].measured
+    said.clear()
+    checked("armed", 33, asked=said, hook=lambda lv, now, row: setattr(lv.link.w, "armed", row["t"] > 31))     # while it is tilted, after the moves
+    assert "all three moves seen" in said[-2] and "motors are armed" in said[-1], said
+    said.clear()
+    _, _, items = checked("armed", 5, asked=said, hook=lambda lv, now, row: setattr(lv.link.w, "armed", True))
+    assert len(said) == 1 and items()["FC mode"].verdict == "fail" and items()["Move by hand: forward"].verdict == "not measured"
+    assert checked("armed", 2, hook=lambda lv, now, row: setattr(lv.link.w, "armed", True))[2]()["FC mode"].verdict == "ok"      # nobody carries it
+
+
+def test_a_recorded_flight_is_not_taken_for_moves_by_hand():
+    def judge(f, *more):
+        code = cli.main(["check", "--session", str(f), *more])
+        return code, {i["name"]: i["verdict"] for i in json.loads((f / "check.json").read_bytes())}
+    _, f = fly("pilot", 20, mode="record", faults="none", sets=["task.name=hover"])
+    code, got = judge(f)
+    assert code == 0 and {got[f"Move by hand: {n}"] for n in ("forward", "right", "up")} == {"not measured"} == {got["Mocap noise at rest"]}, got
+    code, got = judge(f, "--axes")                                            # nor when asked to look for them: the motors were armed
+    assert code == 1 and got["FC mode"] == "fail" and got["Move by hand: up"] == "not measured"
+    f = folder("carried")
+    assert cli.main(["sim", "--fast", "--bench", "--mode", "check", "--no-view", "--quiet", "--out", str(f)]) == 0
+    code, got = judge(f)
+    assert code == 0 and {got[f"Move by hand: {n}"] for n in ("forward", "right", "up")} == {"ok"} == {got["Mocap noise at rest"]}, got
+    still = [(10.0 * k, 0.001 * (k % 2), 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 700 < k) for k in range(1600)]
+    assert _quietest(still) and _quietest(still[:700]) and _quietest(still[700:]) is None and _quietest(still[300:]) is None
 
 
 def test_checklist_sees_bad_links_and_parameters():
@@ -624,6 +893,43 @@ def test_the_page_gets_the_session_and_its_buttons_only_reach_the_program():
         assert b'data: {"k":"hello","x":1}' in got and b'"ms":1.0' in got
     finally:
         v.close()
+
+
+def test_the_page_gets_the_beginning_of_a_long_session():
+    from ground import replay as rp
+    from ground import view
+    first = [{"k": "hello"}, {"k": "ev", "ms": 1.0}, {"k": "plan", "ms": 2.0, "plan": []}]
+    samples = [{"k": "s", "ms": float(i)} for i in range(300)]
+    keep, n = view.KEEP, rp.PAGE_SAMPLES
+    assert n == int(re.search(r"const MAX = (\d+)", view.PAGE.read_text(encoding="utf-8")).group(1))
+    _, f = fly("long", 24)
+    ses = session.read(f)
+    try:
+        view.KEEP, rp.PAGE_SAMPLES = 100, 250
+        for history, expect in ((first + samples, 300), (None, 100)):
+            v = view.View(0, history)
+            for m in first + samples if history is None else ():
+                v.publish(m)
+            got = [json.loads(m) for m in v.join()[0]]
+            v.close()
+            assert got[:3] == first and got[3:] == samples[-expect:]
+        short = messages(ses)                                                 # 1200 steps, 600 samples: every third is sent
+    finally:
+        view.KEEP, rp.PAGE_SAMPLES = keep, n
+    full, pick = messages(ses), lambda ms, *k: [m for m in ms if m["k"] in k]
+    assert len(pick(full, "s")) == 600 and 150 < len(pick(short, "s")) <= 250 and len(pick(short, "st")) <= 250 / 4
+    assert pick(short, "s")[0] == pick(full, "s")[0] and pick(full, "s")[-1]["ms"] - pick(short, "s")[-1]["ms"] < 200
+    assert pick(short, "ev") == pick(full, "ev") and pick(short, "plan")[0]["plan"] == pick(full, "plan")[0]["plan"]
+
+
+def test_two_programs_do_not_share_one_port():
+    from ground.view import View
+    v = View(0)
+    try:
+        raises(OSError, View, v.httpd.server_port)
+    finally:
+        v.close()
+    View(v.httpd.server_port).close()                                         # free again at once
 
 
 if __name__ == "__main__":

@@ -263,6 +263,8 @@ class Core:
                 self.pipe.delta0 = self.pipe.yaw_offset = wrap_pi(att.yaw - last["rpy"][2])
                 self.aligned = True
         phase, active = self.phase, self.laws.active if self.laws else ""
+        if self.laws:
+            self.laws.shadow_out = {}                     # a step without a state runs no law
         tk = self.pipe.tick(now_ms)
         row = tk.row
         if idle:

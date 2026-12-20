@@ -14,10 +14,13 @@ site:
   name: indoor site, not measured yet
 
 vehicle:
-  weighed_mass:                  # what the scale said, for laws that ask for it. Weigh again after any change
-    value_kg: 1.30               # null: not weighed; such a law is refused then
-    source: readme.md, 2026-12-05
-    config_id: 3S 4200 mAh battery, no onboard computer      # which build was weighed
+  weighed_mass:                  # what the scale said, for laws that ask for it. Weigh again after any change. A new
+                                 # reading replaces all three: value_kg without its own source is refused
+    value_kg: null               # kg. null: not weighed; a law that asks for the mass is refused then
+    source: null                 # who weighed, when, on which scale
+    config_id: null              # which build was weighed: battery, propellers, payload
+    # an old reading, from before the new power board: 1.30 kg, 2026-12-05 (readme.md), 3S 4200 mAh battery, no
+    # onboard computer
 
 fc:                              # telemetry of the flight controller
   address: udpin:0.0.0.0:14550   # udpin:0.0.0.0:PORT (a Wi-Fi bridge that sends to this computer),
@@ -32,8 +35,9 @@ fc:                              # telemetry of the flight controller
     GUID_OPTIONS: 8
     GUID_TIMEOUT: 0.5
     ATC_ANGLE_BOOST: 0
-  params_info: [MOT_THST_HOVER, MOT_SPIN_MAX, FS_GCS_ENABLE, MAV_GCS_SYSID, BATT_LOW_VOLT, BATT_ARM_VOLT,
-                EK3_SRC1_POSXY, EK3_SRC1_VELXY, EK3_SRC1_POSZ, EK3_SRC1_YAW]     # only recorded
+  params_info: [MOT_THST_HOVER, MOT_SPIN_MAX, FS_GCS_ENABLE, MAV_GCS_SYSID, MAV_GCS_SYSID_HI, BATT_LOW_VOLT,
+                BATT_ARM_VOLT, EK3_SRC1_POSXY, EK3_SRC1_VELXY, EK3_SRC1_POSZ, EK3_SRC1_YAW]     # only recorded; the two
+                                 # MAV_GCS ones tell `ground check` which ids the FC takes for a ground station
 
 mocap:
   # --- the bridge (client/mocap_io.py, ground/bridge_nokov.py)
@@ -105,7 +109,7 @@ tasks:                           # the four tasks of the simulation (scenarios/i
 laws:                            # shadow mode: every law here computes commands; none is ever sent
   active: pd                     # whose command goes into the cmd_* columns (can be changed while holding)
   hover_thrust: fc_out           # hover thrust the laws are told: fc_out = what the FC uses in the hover just
-                                 # before; or a number, e.g. for tests by hand without flying
+                                 # before; or a number between 0 and 1, e.g. for tests by hand without flying
   hover_estimate:                # when fc_out is believed (client/hover.py); as scenarios/defaults.yaml. PLACEHOLDER: all
                                  # of it, until hovers of the vehicle have been recorded over its link
     min_fraction: 0.5            # usable samples / (rate x window)

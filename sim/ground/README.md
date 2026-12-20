@@ -9,7 +9,8 @@ What it never does, in this version:
 - It does not arm, take off, land, change a mode or a parameter, or send a command or a setpoint. There is no
   option for it and no code. Two locks refuse such a message even if somebody adds code for it (`link.py`).
 - By default it sends nothing at all. With `--telemetry` it sends a heartbeat, clock requests and requests for
-  message rates (with `--read-params` also requests to read parameters), as system 245, never as a ground station.
+  message rates (with `--read-params` also requests to read parameters), as system 245. The flight controller must not
+  take that for a ground station: 245 has to be outside `MAV_GCS_SYSID` ... `MAV_GCS_SYSID_HI`, which `check` compares.
 - It does not protect the vehicle. The limits it shows are only displayed. **The pilot flies**, with the
   transmitter, as without this program.
 
@@ -55,7 +56,8 @@ controller and mocap sending MAVLink and JSON over UDP), any command below with 
 1. Copy the keys that differ from `ground/site.yaml` into a file of your own, `mysite.yaml`, and pass it with
    `--config mysite.yaml`. Every key is explained in `site.yaml`; unknown keys are refused. Values marked
    PLACEHOLDER have not been measured by anybody: first of all the net's size (`safety.fence_rect_m`), the height limit,
-   `mocap.body_id`, `mocap.rate_hz`.
+   `mocap.body_id`, `mocap.rate_hz`. `vehicle.weighed_mass` is empty until the aircraft has been weighed as it will fly:
+   give `value_kg`, `source` and `config_id` together.
 2. Start the mocap bridge (below), then:
 
 ```
@@ -66,8 +68,8 @@ python -m ground shadow --config mysite.yaml --telemetry --task hover
 
 | Command | What it does |
 |---|---|
-| `check` | Pre-flight list: rates, gaps, losses, round trip, clock, mocap latency, noise at rest, heading between the two systems, battery, mode, required parameters. Each item with its value, its limit and whether the limit is a placeholder. `--axes` (propellers off, vehicle disarmed): asks you to move it by hand forward, right and up and then to tilt it, and finds wrong axes or signs. `--session DIR` judges a recording. Exit code 1 if an item failed. Not a clearance to fly |
-| `record` | Receives, shows, records until Ctrl-C |
+| `check` | Pre-flight list: rates, gaps, losses, round trip, clock, mocap latency, noise at rest, heading between the two systems, battery, mode, required parameters. Each item with its value, its limit and whether the limit is a placeholder; `--` means not measured, which is no pass. `--axes` (propellers off, vehicle disarmed): asks you to move it by hand forward, right and up and then to tilt it, and finds wrong axes or signs; while the motors are armed it asks for nothing. `--session DIR` judges a recording; moves by hand are looked for only if it was made with `check --axes`, or if `--axes` is given. Exit code 1 if an item failed. Not a clearance to fly |
+| `record` | Receives, shows, records until Ctrl-C. If the recording has to stop (disk full), the page and the console say so from then on, and the exit code is 1 |
 | `shadow` | Also computes the laws in `laws.list`, side by side. Once the vehicle hovers (pilot or flight controller), press *engage* in the page: the program measures the heading offset and hover thrust over 1 s and holds the reference at that point. *go* starts the task, *stop* ends it. `--auto` does both by itself. The active law can be changed while the reference holds |
 | `replay` | See above. Exit code 1 if the result is not the recorded one |
 | `sim` | No hardware: `--mode record/shadow/check`, `--faults none/typical/demo`, `--bench` (moved by hand), `--fast` (no page, as fast as possible) |
@@ -107,9 +109,9 @@ object per line over UDP to port 14660 on the same computer; one packet may hold
 | Field | |
 |---|---|
 | `frame` | frame number of the system, rising; lost frames show as gaps |
-| `t_ms` | the system's time of capture, ms, any origin. `null` if there is none: the program then uses receive time minus latency |
-| `latency_ms` | capture to sending, as the system reports it; `null` if unknown |
-| `id`, `name` | rigid body; `mocap.body_id` selects the vehicle |
+| `t_ms` | the system's time of capture, **ms**, any origin. `null` if there is none: the program then uses receive time minus latency. Another unit makes the capture times wrong; the program compares its speed with this computer's clock and warns after 10 s |
+| `latency_ms` | capture to sending, ms, as the system reports it; `null` if unknown, not 0 |
+| `id`, `name` | rigid body, `id` a number or a text; `mocap.body_id` selects the vehicle |
 | `tracked` | false if the system says that the body is lost |
 | `pos_mm` or `pos_m` | position in the mocap's own frame, unchanged. NaN may stay NaN (or `null`) |
 | `quat_xyzw` or `quat_wxyz` | orientation of the body in that frame |
@@ -138,14 +140,6 @@ rigid body created while the vehicle stands level with its nose along +X. The pr
 
 `pandas.read_csv("ticks.csv.gz")` reads them. Files are written twice per second, so a crash costs less than one second.
 Times are this computer's monotonic clock; `clock_anchor` in `session.json` ties it to UTC.
-
-## Against the simulator (Linux, ArduCopter SITL installed, see ../README.md)
-
-```
-python runner/run.py scenarios/indoor/t4_figure8.yaml --instance 0       # flies by itself
-python -m ground.bridge_sitl --instance 0                                # its second port -> the two UDP streams
-python -m ground shadow --telemetry --fc udpin:127.0.0.1:14550
-```
 
 ## Code
 

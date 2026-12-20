@@ -62,8 +62,8 @@ def _line(obj) -> str:
 
 
 class SessionWriter:
-    """put_*() only queue; a thread formats, compresses and writes. A full disk or any other error stops the
-    recording, sets `error` and never reaches the control loop."""
+    """tick(), fc(), mocap() and event() only queue; a thread formats, compresses and writes. A full disk or any
+    other error stops the recording for good, sets `error` and never reaches the control loop."""
 
     def __init__(self, folder: Path, manifest: dict):
         self.dir = Path(folder)
@@ -85,17 +85,21 @@ class SessionWriter:
         tmp.write_bytes(json.dumps(self.manifest, indent=1, default=str).encode())
         os.replace(tmp, self.dir / "session.json")
 
+    def _put(self, kind: str, obj) -> None:
+        if self.error is None:
+            self._q.put((kind, obj))
+
     def tick(self, row: dict) -> None:
-        self._q.put(("ticks", row))
+        self._put("ticks", row)
 
     def fc(self, rx_ms: float, kind: str, fields: dict) -> None:
-        self._q.put(("fc", [rx_ms, kind, fields]))
+        self._put("fc", [rx_ms, kind, fields])
 
     def mocap(self, raw, rx_ms: float) -> None:
-        self._q.put(("mocap", [rx_ms, raw]))
+        self._put("mocap", [rx_ms, raw])
 
     def event(self, ground_ms: float, kind: str, text: str) -> None:
-        self._q.put(("events", [ground_ms, kind, text]))
+        self._put("events", [ground_ms, kind, text])
 
     # ---- the thread
     def _run(self) -> None:
@@ -142,7 +146,10 @@ class SessionWriter:
             f.close()
         self.manifest.update(closed=self.error is None, write_error=self.error, counts=self.counts,
                              ended_utc=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds"), **more)
-        self._save_manifest()
+        try:
+            self._save_manifest()
+        except OSError as e:                              # no space for it either: the one of the start stays
+            self.error = self.error or f"{type(e).__name__}: {e}"
 
 
 # ---------------------------------------------------------------- reading

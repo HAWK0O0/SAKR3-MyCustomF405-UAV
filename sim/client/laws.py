@@ -156,7 +156,7 @@ def make_law(cfg: dict, hover_thrust: float, weighed_mass: dict | None = None, h
     if "mass_kg" in wants:
         if weighed is None:
             raise ValueError(f"law {cfg['law']!r} needs the weighed mass and there is no weighing "
-                             "(preflight.weighed_mass)")
+                             "(scenario: preflight.weighed_mass, ground program: vehicle.weighed_mass)")
         given["mass_kg"], inputs["mass_kg"] = weighed["value_kg"], weighed
     args = {**copy.deepcopy(constants), **given}
     law = cls.from_config(hover_thrust, **args) if hasattr(cls, "from_config") else cls(hover_thrust, **args)

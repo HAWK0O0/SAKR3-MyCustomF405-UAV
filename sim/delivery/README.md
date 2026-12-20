@@ -34,4 +34,4 @@ If one of these fails, please send us its output before going to the site.
 | Recording, page, checklist, replay, comparison of laws | tested with a simulated aircraft and with ArduCopter 4.7.3 in simulation |
 | Connection to the real flight controller | not yet. Over serial, UDP and TCP the MAVLink code is the same as in simulation |
 | NOKOV XINGYING | not yet: we have no SDK. The bridge is tested with made-up frames |
-| Sending commands to the aircraft | not included, on purpose. It comes as a separate version after the data below has been checked |
+| Sending commands to the aircraft | not included, on purpose: no file in this package can arm the aircraft, fly it or change a setting. It comes as a separate version after the data below has been checked |

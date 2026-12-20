@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import queue
+import sys
 import threading
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,29 +19,34 @@ from . import SIM
 
 PAGE = Path(__file__).with_name("view.html")
 THREE_JS = SIM / "analysis/three.min.js"
-KEEP = 60_000                      # messages kept for pages that open later: about half an hour
+KEEP = 60_000                      # samples and link numbers kept for pages that open later: about half an hour
+ALWAYS = ("hello", "ev", "plan")   # kept from the start on: settings, events, the task's curve
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = sys.platform != "win32"         # there it lets a second program open the same port unnoticed
 
 
 class View:
     def __init__(self, port: int, history=None):
-        """history: the messages of a recorded session; None: live."""
+        """history: the messages of a recorded session, all kept; None: live."""
         self.lock = threading.Lock()
-        self.head: list[bytes] = []                       # hello and events, always kept
-        self.tail: deque = deque(maxlen=KEEP)
+        self.head: list[bytes] = []                       # of the kinds ALWAYS
+        self.tail: deque = deque(maxlen=KEEP if history is None else None)
         self.clients: set[queue.Queue] = set()
         self.commands: queue.SimpleQueue = queue.SimpleQueue()
         for m in history or ():
             self.publish(m)
         handler = type("Handler", (_Handler,), {"view": self})
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
-        self.httpd.daemon_threads = True
+        self.httpd = _Server(("127.0.0.1", port), handler)
         self.url = f"http://127.0.0.1:{self.httpd.server_port}"
         threading.Thread(target=self.httpd.serve_forever, name="view", daemon=True).start()
 
     def publish(self, msg: dict) -> None:
         raw = json.dumps(msg, separators=(",", ":"), default=str).encode()
         with self.lock:
-            (self.head if msg["k"] == "hello" else self.tail).append(raw)
+            (self.head if msg["k"] in ALWAYS else self.tail).append(raw)
             for q in list(self.clients):
                 try:
                     q.put_nowait(raw)

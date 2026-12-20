@@ -8,7 +8,8 @@ down what happened; a half-finished session is still useful.
 - [ ] Self-test of `delivery/README.md` passed on the computer that goes to the site
 - [ ] Laptop on mains power, sleep and automatic updates off, about 1 GB free
 - [ ] Own settings file `mysite.yaml` written (only the keys that differ from `ground/site.yaml`)
-- [ ] Aircraft weighed ready to fly, battery in. Number, date and configuration in `vehicle.weighed_mass`; photo of the scale
+- [ ] Aircraft weighed ready to fly, battery in. Number, date and configuration in `vehicle.weighed_mass` of `mysite.yaml` (`value_kg`,
+      `source`, `config_id`, all three; it is empty until then); photo of the scale
 - [ ] New power board: supply voltages and temperature under load checked by the person responsible for it
 - [ ] Full parameter file exported from the flight controller today, with the firmware version and git hash
 
@@ -23,9 +24,10 @@ down what happened; a half-finished session is still useful.
 ## C. Connection, propellers off
 
 - [ ] `python -m ground check --config mysite.yaml --telemetry --read-params`
-- [ ] The same with `--axes`: moving the aircraft forward, right and up by hand gives rising x, rising y and falling z; rolling
-      right and pitching up give positive angles in both systems
-- [ ] No item reads FAIL. Limits marked "placeholder" are noted, not ignored
+- [ ] The same with `--axes`, motors disarmed: moving the aircraft forward, right and up by hand gives rising x, rising y and falling z; rolling
+      right and pitching up, each held for 2 s, give positive angles in both systems
+- [ ] No item reads FAIL or `--` (not measured). Without `--axes` four items may read `--`: the three moves by hand, and roll and pitch.
+      If the system cannot give a value at all, write down which one and why. Limits marked "placeholder" are noted, not ignored
 - [ ] `python -m ground record --config mysite.yaml --telemetry --note "still, 30 s"`: aircraft still on the floor for 30 s
 - [ ] Cover the markers for about 1 s, uncover them, twice. The page shows the loss and the return
 - [ ] Switch the telemetry module off and on once. The page shows the loss and the return
@@ -36,7 +38,7 @@ down what happened; a half-finished session is still useful.
 The pilot decides whether to fly. The program has no part in the aircraft's safety: its warnings are for information.
 
 - [ ] Transmitter failsafe, kill switch and mode switch checked as before any flight
-- [ ] `record` running and the step counter rising, then take off
+- [ ] `record` running: the time in the page rises and there is no warning "RECORDING STOPPED". Then take off
 - [ ] Hover 1: at least 60 s at about 1 m, as still as possible
 - [ ] Land, change or recharge the battery, hover 2: the same again, as a separate flight
 - [ ] Slow movements inside the net, about 0.3 m/s: forward and back, left and right, up and down

@@ -9,11 +9,13 @@ from __future__ import annotations
 import math
 from collections import deque
 
-from analysis.labels import L, trip_text
+from analysis.labels import L, refusal_text, trip_text
+from client.mocap_io import RATE_TOL
 
 WINDOW_S = 5.0
 HEARTBEAT_S = 3.0                        # silence that counts if the FC sends nothing but its heartbeat
 NOTICE_S = 10.0                          # something that happened once stays visible this long
+NOTHING_YET = L("还没有测量", "nothing measured yet")      # core.Core.problems before the first window
 LOGGED = ("limit", "takeover", "clock", "mocap")     # core.py has already written these into events.jsonl
 REJECT_TEXT = {
     "bad_packet": L("无法解析", "unreadable"), "other_body": L("别的刚体", "another body"), "duplicate": L("重复", "repeated"),
@@ -34,6 +36,7 @@ class Monitor:
         self.status: dict = {}
         self._on: dict[str, str] = {}
         self.late_ms = 0.0
+        self.write_error: str | None = None      # why the recording stopped
         self.notices: deque = deque(maxlen=20)   # (until_ms, id, text)
         self._n_events = 0
         self._start: float | None = None
@@ -73,7 +76,7 @@ class Monitor:
             "delta0_deg": core.handover["delta0_deg"] if core.handover and core.handover["n"] else None,
             "late_ms": late_ms, "reason": row.get("reason") or None,
             "rejected": {k: d[f"r_{k}"] for k in REJECT_TEXT if d[f"r_{k}"]},
-            "ready": not core.problems, "problems": core.problems,
+            "ready": not core.problems, "problems": [NOTHING_YET if p == NOTHING_YET["en"] else refusal_text(p) for p in core.problems],
         }
         self._judge(now)
 
@@ -82,6 +85,8 @@ class Monitor:
         s, ck, sf = self.status, self.cfg["check"], self.cfg["safety"]
         core, out = self.core, {}
         waited = now - self._start > 2_000.0
+        if self.write_error:
+            out["recording"] = L(f"记录已停止，此后的数据没有保存：{self.write_error}", f"RECORDING STOPPED, nothing is saved from here on: {self.write_error}")
         fc, mc = s["fc_age_ms"], s["mc_rx_age_ms"]
         bare = core.tel.count["ATTITUDE"] == 0               # only what the FC sends unasked: a heartbeat per second
         silent_s = max(ck["warn_fc_silent_s"], HEARTBEAT_S if bare else 0.0)
@@ -120,6 +125,11 @@ class Monitor:
                 f"最近一帧有效数据在 {s['mc_age_ms'] / 1e3:.2f} s 前", f"the last usable one is {s['mc_age_ms'] / 1e3:.2f} s old")
             r = REJECT_TEXT[why]
             out["mc_invalid"] = L(f"动捕数据无效：{r['zh']}，{a['zh']}", f"mocap frames arrive but cannot be used: {r['en']}; {a['en']}")
+        rate = core.mocap.clock_rate
+        if rate is not None and abs(rate - 1.0) > RATE_TOL and core.mocap.cfg["clock"] == "source":
+            out["mc_clock"] = L(f"动捕时间戳的走速是本机时钟的 {rate:.4g} 倍：t_ms 不是毫秒，或者那边的时钟被调过。采样时刻不可信",
+                                f"the mocap's time stamps run at {rate:.4g} times the speed of this computer's clock: t_ms is not in ms, or that "
+                                "clock was set. The capture times are wrong")
         if s["loss"] is not None and s["loss"] > ck["loss_max"]:
             out["loss"] = L(f"飞控消息丢失 {s['loss']:.1%}（上限 {ck['loss_max']:.1%}，{WINDOW_S:g} s 内）",
                             f"{s['loss']:.1%} of the FC's messages lost (limit {ck['loss_max']:.1%}, over {WINDOW_S:g} s)")

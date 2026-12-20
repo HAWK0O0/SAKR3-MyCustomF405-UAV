@@ -7,7 +7,7 @@
 <!--
   The page of ground/view.py: a session while it runs, or a recorded one. Messages (server-sent events):
     hello  settings, fence, limits      s   one sample, 25 per second
-    st     numbers of the links, warnings, 5 per second      ev  an event
+    st     numbers of the links, warnings, 5 per second      ev  an event      plan  the task's curve from the engaged point
   Drawn frame: x forward, left, up [m] = the outer loop's (x, -y, -z). Nothing is loaded from the internet.
 -->
 <style>
@@ -114,7 +114,7 @@ const $ = s => document.querySelector(s), C = k => getComputedStyle(document.doc
 let lang = "en"; try { lang = localStorage.getItem("ground-lang") || "en"; } catch (e) { /* private window */ }
 const tx = k => T[lang][k] ?? k, esc = s => String(s).replace(/[&<>]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
 const num = (v, n = 0, u = "") => v == null ? "—" : v.toFixed(n) + u, deg = v => v == null ? null : v * 180 / Math.PI;
-const MAX = 45000, SPEEDS = [1, 2, 5, 10];
+const MAX = 45000, /* replay.py: PAGE_SAMPLES */ SPEEDS = [1, 2, 5, 10];
 const S = {hello: null, H: [], st: [], ev: [], plan: null, follow: true, playing: false, speed: 1, t: 0, dirty: true, up: false};
 const tail = a => a[a.length - 1], rel = ms => S.hello ? (ms - S.hello.t0) / 1e3 : 0;
 function find(a, ms) { let lo = 0, hi = a.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (a[m].ms <= ms) lo = m; else hi = m - 1; } return lo; }
@@ -284,7 +284,7 @@ function drawSide(s, st) {
   const w = st ? st.warnings : [], L = h.limits, ph = s ? s.ph : h.mode === "record" ? "record" : "wait";
   $("#head").className = w.length || !S.up && !h.replay ? "bad" : "";
   $("#head").innerHTML = `<div class="t">${!S.up && !h.replay ? tx("lost_prog") : `${tx("ph_" + ph)}: ${w.length ? tx("warns")(w.length) : tx("nowarn")}`}</div>` + w.map(v => `<div class="warn">${esc(v[lang])}</div>`).join("") +
-    (st && ph === "wait" ? `<div class="d">${st.ready ? tx("ready") : tx("notready")}${st.ready ? "" : "<br>" + st.problems.map(esc).join("<br>")}</div>` : "") + `<div class="d">${tx("tx_" + h.tx)}</div>`;
+    (st && ph === "wait" ? `<div class="d">${st.ready ? tx("ready") : tx("notready")}${st.ready ? "" : "<br>" + st.problems.map(p => esc(p[lang])).join("<br>")}</div>` : "") + `<div class="d">${tx("tx_" + h.tx)}</div>`;
   if (!st || !s) return;
   $("#tveh").innerHTML = row(tx("mode"), esc(st.mode || "—")) + row(tx("armed"), st.armed == null ? "—" : tx(st.armed ? "on" : "off")) +
     row(tx("battery"), (st.battery_v != null && st.battery_v < L.battery ? `<b>${num(st.battery_v, 2, " V")} !</b>` : num(st.battery_v, 2, " V")) + (st.current_a == null ? "" : `, ${num(st.current_a, 1, " A")}`)) +
@@ -330,10 +330,11 @@ $("#slider").addEventListener("input", e => { if (!S.H.length) return; S.follow 
 function take(m) {
   if (m.k === "hello") { S.hello = m; buildStatic(); buildPlots(); buildSite(); }
   else if (m.k === "s") {
-    S.H.push(m); if (m.plan) { S.plan = m.plan; drawPlan(); } if (GL && m.p[0] != null) G.trail.add(V(...m.p), m.ms);
+    S.H.push(m); if (GL && m.p[0] != null) G.trail.add(V(...m.p), m.ms);
     if (S.H.length > MAX) { S.H.splice(0, 10000); if (GL) { G.trail.clear(); for (const s of S.H) if (s.p[0] != null) G.trail.add(V(...s.p), s.ms); } }
   } else if (m.k === "st") { S.st.push(m); if (S.st.length > MAX / 4) S.st.splice(0, 2500); }
   else if (m.k === "ev") { S.ev.push(m); S.evDirty = true; }
+  else if (m.k === "plan") { S.plan = m.plan; drawPlan(); }
   S.dirty = true;
 }
 function connect() {

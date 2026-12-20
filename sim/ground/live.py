@@ -11,6 +11,8 @@ import json
 import sys
 import time
 
+from analysis.labels import refusal_text
+
 from . import now_ms
 from .core import Core, plan
 from .link import NoLink, wait_readable
@@ -62,12 +64,12 @@ class Live:
         self.clock, self.auto = clock or RealClock(), "engage" if auto and mode == "shadow" else None
         self.period = 1e3 / cfg["loop"]["rate_hz"]
         self.writer = None
+        self.core = Core(cfg, mode, emit=self._event)     # first: a law that is refused leaves no empty session behind
         if folder is not None:
             self.writer = SessionWriter(folder, {
                 "mode": mode, "tx_level": link.level, "fc": cfg["fc"]["address"] if link.opened or link.error is None else None,
                 "site": cfg["site"]["name"], "law_names": list(cfg["laws"]["list"]) if mode == "shadow" else [],
                 "clock_anchor": anchor(self.clock.now()), "config": cfg, **(manifest or {})})
-        self.core = Core(cfg, mode, emit=self._event)
         self.mon = Monitor(self.core, fc=not isinstance(link, NoLink), mocap=self.has_mocap)
         self.on_row = []                                  # called with every row (checks.py)
         self.stop = False
@@ -195,6 +197,7 @@ class Live:
         link.upkeep(now, mon.status.get("att_hz"), core.params, core.firmware)
         if now - self._status_ms >= STATUS_MS:
             self._status_ms = now
+            mon.write_error = self.writer.error if self.writer else None
             mon.update(now, self._late)
             self._late = 0.0
             if link.error != self._link_error:
@@ -204,14 +207,12 @@ class Live:
             if link.opened != self._opened:
                 self._opened = link.opened
                 core.emit(now, "link", f"{self.cfg['fc']['address']} open")
-            if self.writer and self.writer.error:
-                self.log(f"  RECORDING STOPPED: {self.writer.error}")
-                self.writer.error, self.writer = None, None
             if self.view:
                 self.view.publish({"k": "st", "ms": now, **mon.status, "warnings": mon.warnings})
         if self.view and now - self._view_ms >= VIEW_MS - 1:
             self._view_ms = now
-            self.view.publish(sample(core, now))
+            for msg in sample(core, now):
+                self.view.publish(msg)
         if now - self._link_ms >= 1_000.0:
             self._link_ms = now
             seen = (core.tel.seq_seen, core.tel.seq_lost)
@@ -231,7 +232,7 @@ class Live:
         if self.writer:
             self.writer.close(tx=self.link.tx(), summary=self.core.summary(), steps_skipped=self.skipped,
                               late_max_ms=self.late_max)
-            self.log(f"session: {self.writer.dir}")
+            self.log(f"session: {self.writer.dir}" + (f" is NOT COMPLETE, the recording stopped: {self.writer.error}" if self.writer.error else ""))
 
 
 # ------------------------------------------------------------------ for the page
@@ -253,8 +254,8 @@ def _num(v, nd: int = 4):
     return None if v is None or v != v or v in (float("inf"), float("-inf")) else round(float(v), nd)
 
 
-def sample(core: Core, now: float) -> dict:
-    """What the page draws, 25 times per second."""
+def sample(core: Core, now: float) -> list[dict]:
+    """What the page draws, 25 times per second; before the first one after engaging, the task's curve."""
     r = core.row
     out = {"k": "s", "ms": round(now, 1), "ph": r["phase"], "law": r["law"], "mode": r["fc_mode"], "armed": core.tel.armed,
            "p": [_num(r[c]) for c in "xyz"], "a": [_num(r[c]) for c in ("roll", "pitch", "yaw")],
@@ -265,13 +266,13 @@ def sample(core: Core, now: float) -> dict:
                      for n in core.law_names if n != r["law"]}
         if core.engaged and "plan" not in core.engaged:
             core.engaged["plan"] = True
-            out["plan"] = plan(core)
-    return out
+            return [{"k": "plan", "ms": round(now, 1), "plan": plan(core)}, out]
+    return [out]
 
 
 def _handover_line(h: dict) -> str:
     m = h["margin"]
-    bad = f"; a real handover would be refused: {'; '.join(h['problems'])}" if h["problems"] else ""
+    bad = f"; a real handover would be refused: {refusal_text('; '.join(h['problems']))['en']}" if h["problems"] else ""
     return (f"engaged at ({', '.join(f'{v:.2f}' for v in h['origin'])}), hover thrust {h['hover_thrust']:.3f}, heading offset "
             f"{h['delta0_deg']:.1f} deg, smallest distance of {h['task']} to the fence {m['fence_stop_m']:.2f} m with braking{bad}")
 

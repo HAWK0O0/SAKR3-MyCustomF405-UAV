@@ -21,6 +21,7 @@ from .reference import task_fn
 
 DEFAULT_FILE = Path(__file__).with_name("site.yaml")
 FREE = {"fc.params", "tasks", "laws.list"}         # maps whose entries the user names; a given entry replaces
+WHOLE = {"vehicle.weighed_mass"}                   # belongs together: what is not given with the rest becomes null
 ANY = {"vehicle.weighed_mass.value_kg", "vehicle.weighed_mass.source", "vehicle.weighed_mass.config_id", "mocap.body_id", "mocap.offset_expect_deg", "laws.hover_thrust",
        "placeholders", "fc.params_info"}
 
@@ -50,7 +51,7 @@ def merge(base: dict, over: dict, path: str = "") -> dict:
         elif isinstance(out[k], dict):
             if not isinstance(v, dict):
                 raise ValueError(f"setting {key} has to be a map")
-            out[k] = merge(out[k], v, key)
+            out[k] = merge(dict.fromkeys(out[k]) if key in WHOLE else out[k], v, key)
         else:
             _check(key, out[k], v)
             out[k] = copy.deepcopy(v)
@@ -100,6 +101,9 @@ def validate(cfg: dict) -> dict:
         raise ValueError("mocap.velocity sdk is the velocity of the markers' centre: needs marker_to_centre_m 0, or diff_lpf")
     weighing(cfg)
     laws = cfg["laws"]
+    ht = laws["hover_thrust"]
+    if ht != "fc_out" and not (isinstance(ht, (int, float)) and not isinstance(ht, bool) and 0.0 < ht < 1.0):
+        raise ValueError(f"laws.hover_thrust: fc_out, or a number between 0 and 1, not {ht!r}")
     check_config(laws["hover_estimate"])
     if laws["active"] not in laws["list"]:
         raise ValueError(f"laws.active {laws['active']!r} is not in laws.list ({', '.join(laws['list'])})")
@@ -124,7 +128,11 @@ def input_settings(cfg: dict) -> dict:
 def weighing(cfg: dict) -> dict | None:
     """The record client/laws.make_law takes; None: not weighed."""
     w = cfg["vehicle"]["weighed_mass"]
-    return None if w["value_kg"] is None else check_weighing({**w, "simulated": False})
+    if w["value_kg"] is None:
+        if any(w.values()):
+            raise ValueError("vehicle.weighed_mass: value_kg is missing. Give value_kg, source and config_id in one map")
+        return None
+    return check_weighing({**w, "simulated": False})
 
 
 def supervisor(cfg: dict, origin=(0.0, 0.0)) -> Supervisor:

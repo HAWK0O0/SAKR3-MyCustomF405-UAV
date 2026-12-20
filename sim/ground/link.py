@@ -202,6 +202,12 @@ class MavLink:
         """Called once per step. att_hz: measured rate of the attitude; params, firmware: received so far."""
         if self.level == "silent" or self.m is None:
             return
+        try:
+            self._requests(now, att_hz, params, firmware)
+        except OSError as e:                            # the connection broke since the last read()
+            self._drop(str(e) or type(e).__name__)
+
+    def _requests(self, now: float, att_hz, params, firmware) -> None:
         if getattr(self.m, "udp_server", False) and not self.m.clients:
             return                                      # it waits to be called: nobody to send to yet
         mav = self.m.mav

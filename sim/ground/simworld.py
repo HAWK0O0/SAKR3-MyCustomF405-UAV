@@ -242,7 +242,7 @@ def make(cfg: dict, start_ms: float, faults: str = "typical", seed: int = 1, ben
          go_after_s: float | None = None) -> tuple[World, SimLink, SimSource]:
     f, mc = FAULTS[faults], cfg["mocap"]
     w = World(cfg, start_ms, seed, go_after_s, bench)
-    params = {**cfg["fc"]["params"], "MOT_THST_HOVER": HOVER, "FS_GCS_ENABLE": 0}
+    params = {**cfg["fc"]["params"], "MOT_THST_HOVER": HOVER, "FS_GCS_ENABLE": 0, "MAV_GCS_SYSID": 255, "MAV_GCS_SYSID_HI": 0}
     tele = [e for e in f["events"] if e[2] in ("outage", "mode")]
     body = mc["body_id"] if isinstance(mc["body_id"], int) else 1
     src = SimSource(w.pose, start_ms, FrameMap(mc["axes"], mc["origin_m"], mc["body_yaw_deg"], mc["marker_to_centre_m"]),
@@ -271,7 +271,7 @@ def serve(cfg: dict, seconds: float, faults: str, seed: int, fc_to: str, mocap_t
     link.asks = False
     log(f"simulated FC sends MAVLink to {fc_to}, simulated mocap to udp {mocap_to[0]}:{mocap_to[1]}, for {seconds:g} s")
     nums: list[int] = []                                           # sequence numbers, so that losses show in them
-    counter = type("Seq", (), {"on_seq": staticmethod(lambda sender, seq: nums.append(seq))})
+    counter = type("Seq", (), {"on_seq": staticmethod(lambda sender, seq, rx: nums.append(seq))})
     while (now := clock()) - start < seconds * 1e3:
         nums.clear()
         for i, (_, kind, f) in enumerate(link.read(now, counter)):
