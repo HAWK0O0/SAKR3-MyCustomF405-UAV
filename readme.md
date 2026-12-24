@@ -5,9 +5,28 @@ Custom **STM32F405RGT6** quadrotor platform family running a **single unified Ar
 - **Drone 1 — 10-Inch Research Platform (`SAKR3` FC + `SAKR2.2` 4-Layer PDB):** DJI F450 / 1045 props, 3S 4200 mAh LiPo, `1.30 kg` AUW, `4× Skywalker 40A V2` PWM ESCs, `INA226` I2C power monitoring, indoor/outdoor EKF3 fusion (`MTF-01P` + `NEO-7M`).
 - **Drone 2 — 7-Inch High-Power Platform (`SAKR3-1` Integrated FC + `60A AM32 4-in-1 ESC`):** Mark4 7-inch carbon frame, `4× 2810-1300KV` motors (`7040` props), `6S 3300 mAh 95C` LiPo, onboard `LMR14030` 5V/9V + `ME6211` 3.3V regulators, `DShot300` + AM32 Passthrough, analog `ADC` voltage/current sensing (`PC2`/`PC1`).
 
-- **Active 10-Inch Parameter Snapshot:** `params/sakr-7.param` (1,139 parameters)
+- **Active 10-Inch Parameter Snapshot:** `sakr-7.param` (1,139 parameters)
 - **Firmware Build (`MyCustomF405`):** Unified binary supporting both `PWM` + `INA226` (10-inch) and `DShot300` + `Analog ADC` (7-inch) via parameter profiles (`-Werror` clean)
-- **Last Updated:** December 23, 2026
+- **Last Updated:** December 24, 2026
+
+---
+
+## 0. Real Hardware & Live Verification Showcase
+
+### 0.1 Assembled Research Platform & Live Bench Setup
+| Live Bench Setup (Drone + ELRS + Mission Planner) | Side View of `SAKR3` Avionics & Frame | Close-Up (`JST-GH` & `XT60` Stack) |
+| :---: | :---: | :---: |
+| ![Bench Setup](Media/01_SAKR3_Bench_Setup_GCS.jpg) | ![SAKR3 Side View](Media/02_SAKR3_Drone_Side_Avionics.jpg) | ![SAKR3 Stack](Media/03_SAKR3_Stack_JSTGH_XT60.jpg) |
+
+### 0.2 Custom PCBs & Avionics Hardware (`SAKR3`, `SAKR3-1`, `SAKR2.2`)
+| Custom PCBs, `STM32F405` & `AM32 ESC` Overview | Full Hardware Kit with Sensor Modules |
+| :---: | :---: |
+| ![PCBs Overview](Media/14_PCBs_CoreBoard_AM32_ESC_Overview.jpg) | ![Hardware Kit](Media/16_PCBs_Full_Hardware_Kit_With_Sensors.jpg) |
+
+### 0.3 Mission Planner Live Telemetry & Configuration
+| Live HUD, `EKF3` Optical Flow & Boot Log (`MyCustomF405`) | Frame Setup (`QUAD/X`) | Full Parameter List (`sakr-7.param`) |
+| :---: | :---: | :---: |
+| ![Mission Planner Boot Log](Media/12_MissionPlanner_BootLog_EKF3_OpticalFlow.png) | ![Frame Type](Media/11_MissionPlanner_Frame_Type_QuadX.png) | ![Parameters](Media/10_MissionPlanner_Full_Parameters.png) |
 
 ---
 
@@ -81,27 +100,20 @@ Custom **STM32F405RGT6** quadrotor platform family running a **single unified Ar
 ```text
 SAKR3-MyCustomF405-UAV/
 ├── readme.md                      # Dual-platform overview & full engineering documentation
-├── RELEASE_NOTES_SAKR2.2.md       # SAKR2.1 failure diagnosis & SAKR2.2 4-layer PDB changelog
-├── SAKR3_1_Upgrade_Report.md      # SAKR3-1 integrated FC, 7-inch 6S fleet & dual-mode firmware report
+├── hwdef.dat                      # Active unified ArduPilot ChibiOS board definition
+├── sakr-7.param                   # Verified 10-inch flight controller parameter export (1,139 params)
 ├── sim/                           # ArduCopter SITL simulation & Python outer-loop controller
-├── hwdef/
-│   └── MyCustomF405/
-│       ├── hwdef.dat              # Unified ArduPilot ChibiOS board definition (PWM + DShot300 + INA226 + ADC)
-│       ├── hwdef-bl.dat           # Bootloader definition
-│       └── defaults.parm          # Default board parameters
-├── hardware/
-│   ├── SAKR3/                     # 10-inch FC schematic & PCB (sakr3-fc-schematic.png, sakr3-fc-pcb.png)
-│   ├── SAKR3-1/                   # 7-inch integrated FC schematic, PCB & BOM (LMR14030 + ZX-SH1.0-8PWT)
-│   ├── SAKR Power regulator/      # SAKR2.2 4-layer PDB schematic & PCB
-│   ├── stm32-f405-WeAct/          # WeAct STM32F405RGT6 core board schematics & pinouts
-│   ├── GY91/                      # MPU-9250 + AK8963 + BMP280 datasheets & pinout diagram
-│   ├── ESC 40A V2/                # Hobbywing Skywalker 40A V2 specs & manual (10-inch)
-│   ├── ESC AM32 60A/              # Yingyuan Tech 千重山 V2.3 60A AM32 manual & pinout (7-inch)
-│   ├── battery/                   # YUANH 3S 4200mAh (10-inch) & YDUAV 6S 3300mAh 95C (7-inch) specs
-│   └── dji-F450/                  # DJI F450 airframe user manual
-└── params/
-    ├── sakr-7.param               # Verified 10-inch flight controller parameter export (1,139 params)
-    └── sakr3-1-7inch.param        # 7-inch 6S / DShot300 / Analog ADC parameter profile
+├── Media/                         # Real drone photos, PCB flat-lays & Mission Planner captures
+├── hwdef/                         # ArduPilot target definitions
+└── hardware/                      # EasyEDA schematics, 2D/3D renders & component datasheets
+    ├── SAKR3/                     # 10-inch FC 2D/3D PCB & schematic
+    ├── SAKR3.1/                   # 7-inch integrated FC 2D/3D PCB & 3 schematic views
+    ├── SAKR Power regulator/      # SAKR2.2 4-layer PDB 2D/3D PCB & schematic
+    ├── stm32-f405-WeAct/          # WeAct STM32F405RGT6 core board schematics & pinouts
+    ├── GY91/                      # MPU-9250 + AK8963 + BMP280 datasheets & pinout diagram
+    ├── ESC 40A V2/                # Hobbywing Skywalker 40A V2 specs & manual (10-inch)
+    ├── ESC 60-75A ARM32 4-1/      # Yingyuan Tech 千重山 V2.3 60A AM32 manual & pinout (7-inch)
+    └── ...                        # Batteries, motors & airframe manuals
 ```
 
 ---
@@ -166,7 +178,7 @@ Verified via Mission Planner `Motor Test` (`A → B → C → D`) per [ArduPilot
 
 ## 6. Unified Dual-Platform Firmware (`hwdef.dat` & C++ Modifications)
 
-### 6.1 Key Updates in `hwdef/MyCustomF405/hwdef.dat` (Supports Both 10-Inch & 7-Inch)
+### 6.1 Key Updates in `hwdef.dat` (Supports Both 10-Inch & 7-Inch)
 
 1. **Dual-Mode Motor Outputs (`PWM` + `DShot300` without DMA2 Contention):**
    Removed `NODMA` from `PWM(1)–PWM(4)` (`TIM3`, which uses **DMA1 Stream 2**, completely isolated from **DMA2** used by `SPI1`, `USART6`, `SDIO`, and `ADC1`), while retaining `NODMA` on `PWM(5)–PWM(9)` (servos and buzzer). This enables **hardware `DShot300` + AM32 Passthrough** on Drone 2 while remaining 100% compatible with Standard PWM (`MOT_PWM_TYPE = 0`) on Drone 1:
@@ -324,20 +336,28 @@ The external Python controller (`sim/`) connects via `pymavlink`, `MAVSDK`, or `
 - **Plug-and-Play 4-in-1 ESC Interface:** Standard `ZX-SH1.0-8PWT` (`SH1.0-8P`) connector wired 1-to-1 with the Yingyuan Tech `60A AM32` 4-in-1 ESC, feeding onboard `PC2` (`100kΩ/10kΩ` voltage divider) and `PC1` (`1kΩ/100nF` current sense) ADC inputs.
 - **I2C Pull-Ups & Clean Peripherals:** Dedicated `SERVO-1` (`PB6/PB7`) and `SERVO-2` (`PB14/PB15`) headers, onboard `4.7kΩ` I2C pull-ups (`R14/R15`), and acrylic conformal coating (`LUXIANZI 三防漆`).
 
-### 10.3 Custom PCB Schematics & Layouts
+### 10.3 Custom PCB Schematics & Layouts (`EasyEDA`)
 
-- **SAKR3 Flight Controller (`V1.0`) — Schematic & PCB:**
-  
-  
+#### `SAKR3` Flight Controller (`V1.0` — 10-Inch Platform)
+| `SAKR3` 2D PCB Layout | `SAKR3` 3D PCB Render | `SAKR3` Full Schematic |
+| :---: | :---: | :---: |
+| ![SAKR3 2D PCB](hardware/SAKR3/SAKR3(1).png) | ![SAKR3 3D PCB](hardware/SAKR3/SAKR3(2).png) | ![SAKR3 Schematic](hardware/SAKR3/Schematic%20SAKR3.png) |
 
-- **SAKR3-1 Integrated Flight Controller (`V1.0`, 7-Inch):**
-  
+#### `SAKR3-1` Integrated Flight Controller (`V1.0` — 7-Inch Platform)
+| `SAKR3-1` 2D PCB Layout (`69 × 60 mm`) | `SAKR3-1` 3D PCB Render |
+| :---: | :---: |
+| ![SAKR3-1 2D PCB](hardware/SAKR3.1/SAKR3-1(1).png) | ![SAKR3-1 3D PCB](hardware/SAKR3.1/SAKR3-1(2).png) |
 
-- **SAKR Power Regulator (`SAKR2.2`, 10-Inch) — Schematic & PCB:**
-  
-  
+| Full Schematic Overview | Schematic Zoom — Top (Sensors, Power & Peripherals) | Schematic Zoom — Bottom (STM32 Headers, ELRS & I2C) |
+| :---: | :---: | :---: |
+| ![SAKR3-1 Full Schematic](hardware/SAKR3.1/Schematic%20SAKR3-1(3).png) | ![SAKR3-1 Schematic Top](hardware/SAKR3.1/Schematic%20SAKR3-1(2).png) | ![SAKR3-1 Schematic Bottom](hardware/SAKR3.1/Schematic%20SAKR3-1.png) |
+
+#### `SAKR2.2` 4-Layer Power Regulator & Distribution Board (10-Inch Platform)
+| `SAKR2.2` 2D PCB Layout | `SAKR2.2` 3D PCB Render | `SAKR2.2` Full Schematic |
+| :---: | :---: | :---: |
+| ![SAKR2.2 2D PCB](hardware/SAKR%20Power%20regulator/SAKR%20Power%20regulator(1).png) | ![SAKR2.2 3D PCB](hardware/SAKR%20Power%20regulator/SAKR%20Power%20regulator(2).png) | ![SAKR2.2 Schematic](hardware/SAKR%20Power%20regulator/Schematic%20SAKR%20Power%20regulator%20.png) |
 
 ### 10.4 Component Datasheets & Reference Hardware (`hardware/`)
-- **IMU & Barometer (`GY-91`):** [GY-91 Pinout](https://www.google.com/search?q=hardware%2FGY91%2FGY91.png) | [MPU-9250 Datasheet](https://www.google.com/search?q=hardware%2FGY91%2FMPU-9250-Datasheet.pdf) | [AK8963 Datasheet](https://www.google.com/search?q=hardware%2FGY91%2Fak8963c-datasheet.pdf) | [BMP280 Datasheet](https://www.google.com/search?q=hardware%2FGY91%2FBST-BMP280-DS001-18.pdf)
-- **MCU Core Board:** [WeAct STM32F405RGT6 CoreBoard V11](https://www.google.com/search?q=hardware%2Fstm32-f405-WeAct%2F)
-- **Propulsion & Power:** [Hobbywing Skywalker 40A V2](https://www.google.com/search?q=hardware%2FESC%252040A%2520V2%2FESC%252040A%2520V2%2520.png) | [Yingyuan Tech 60A AM32 Manual](https://www.google.com/search?q=hardware%2FESC%2520AM32%252060A%2F) | [YUANH 3S 4200mAh 35C Battery](https://www.google.com/search?q=hardware%2Fbattery%2Fbattery%2520.png) | [DJI F450 Manual](https://www.google.com/search?q=hardware%2Fdji-F450%2FF450_User_Manual_v2.2_en%2520%281%29.pdf)
+- **IMU & Barometer (`GY-91`):** [GY-91 Pinout](hardware/GY91/GY91.png) | [MPU-9250 Datasheet](hardware/GY91/MPU-9250-Datasheet.pdf) | [AK8963 Datasheet](hardware/GY91/ak8963c-datasheet.pdf) | [BMP280 Datasheet](hardware/GY91/BST-BMP280-DS001-18.pdf)
+- **MCU Core Board:** [WeAct STM32F405RGT6 CoreBoard V11](hardware/stm32-f405-WeAct/)
+- **Propulsion & Power:** [Hobbywing Skywalker 40A V2](hardware/ESC%2040A%20V2/ESC%2040A%20V2%20.png) | [Yingyuan Tech 60A AM32 Manual](hardware/ESC%2060-75A%20ARM32%204-1/) | [YUANH 3S 4200mAh 35C Battery](hardware/battery-3S-4200-35C/battery%20.png) | [DJI F450 Manual](hardware/dji-F450/F450_User_Manual_v2.2_en%20(1).pdf)
