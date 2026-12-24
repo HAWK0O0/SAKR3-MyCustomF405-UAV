@@ -1,15 +1,36 @@
-# SAKR3 / MyCustomF405 — Custom STM32F405 UAV Platform (ArduPilot)
+# SAKR / MyCustomF405 — Dual-Platform Custom STM32F405 UAV Fleet (ArduPilot)
 
-Custom two-board **STM32F405RGT6** quadrotor platform (`47 × 47 mm` avionics stack) running **ArduPilot (`ArduCopter V4.8.0-dev`, commit `cb227b0d`, `ChibiOS: b8f4f3c0`)** on the custom `MyCustomF405` target, prepared for Python/MAVLink outer-loop control (`GUIDED` / `GUIDED_NOGPS`) and SITL validation.
+Custom **STM32F405RGT6** quadrotor platform family running a **single unified ArduPilot firmware (`ArduCopter V4.8.0-dev`, commit `cb227b0d`, `ChibiOS: b8f4f3c0`)** on the custom `MyCustomF405` target, supporting two distinct airframes for Python/MAVLink outer-loop control (`GUIDED` / `GUIDED_NOGPS`), SITL validation, and high-power 6S flight:
 
-- **Measured All-Up Takeoff Weight (AUW):** `1.30 kg` (1,300 g, with YUANH 3S 4200 mAh LiPo)
-- **Active Parameter Snapshot:** `params/sakr-7.param` (1,139 parameters)
-- **Firmware Build:** `983,024 B` Flash used / `16,396 B` free (`-Werror` clean)
-- **Last Updated:** December 5, 2026
+- **Drone 1 — 10-Inch Research Platform (`SAKR3` FC + `SAKR2.2` 4-Layer PDB):** DJI F450 / 1045 props, 3S 4200 mAh LiPo, `1.30 kg` AUW, `4× Skywalker 40A V2` PWM ESCs, `INA226` I2C power monitoring, indoor/outdoor EKF3 fusion (`MTF-01P` + `NEO-7M`).
+- **Drone 2 — 7-Inch High-Power Platform (`SAKR3-1` Integrated FC + `60A AM32 4-in-1 ESC`):** Mark4 7-inch carbon frame, `4× 2810-1300KV` motors (`7040` props), `6S 3300 mAh 95C` LiPo, onboard `LMR14030` 5V/9V + `ME6211` 3.3V regulators, `DShot300` + AM32 Passthrough, analog `ADC` voltage/current sensing (`PC2`/`PC1`).
+
+- **Active 10-Inch Parameter Snapshot:** `params/sakr-7.param` (1,139 parameters)
+- **Firmware Build (`MyCustomF405`):** Unified binary supporting both `PWM` + `INA226` (10-inch) and `DShot300` + `Analog ADC` (7-inch) via parameter profiles (`-Werror` clean)
+- **Last Updated:** December 23, 2026
 
 ---
 
-## 1. System Architecture Tree
+## 1. Fleet Comparison — 10-Inch (`SAKR3`) vs. 7-Inch (`SAKR3-1`)
+
+| Subsystem | Drone 1: 10-Inch Research Quad (`SAKR3`) | Drone 2: 7-Inch High-Power Quad (`SAKR3-1`) |
+| :--- | :--- | :--- |
+| **Airframe** | DJI F450 / 3D-printed folding (`QUAD/X`) | **Mark4 7-Inch Carbon Fiber** (`QUAD/X`) |
+| **Avionics Architecture** | Two-board stack: `SAKR3` FC + `SAKR2.2` 4-Layer PDB | **All-in-One `SAKR3-1` FC** (integrated `5V/9V/3.3V` bucks) + `4-in-1 ESC` |
+| **Power Regulators** | External on `SAKR2.2` (`3V/5V/9V` + dual-battery `LM74700` ORing) | Onboard `2× LMR14030SDDAR` (`5V` / `9V`, 3.5A, 40V) + `ME6211C33M5G-N` (`3.3V`) + `SMBJ36A` TVS |
+| **Motors & Props** | 4× **DJI 2212 920KV** + **1045 / 9450** props | 4× **2810-1300KV** (SunnySky OEM, `2.5 kg` max thrust/motor, `19×19 mm`, MR30) + **7040** props |
+| **ESCs & Protocol** | 4× **Hobbywing Skywalker 40A V2** (`MOT_PWM_TYPE = 0`, Standard PWM) | **Yingyuan Tech 千重山 V2.3 60A/75A 4-in-1** (`AT32F421` + **AM32 v2.17**, `MOT_PWM_TYPE = 5`, **`DShot300`**) |
+| **ESC Connection** | Individual 3-pin PWM headers + 4× XT60 | Direct 1-to-1 **`ZX-SH1.0-8PWT`** (`SH1.0-8P`: `BAT, NC, GND, CURR, M1–M4`) |
+| **Battery** | **YUANH 3S 4200 mAh 35C** (`11.1V`, `290.5 g`) | **YDUAV 6S 3300 mAh 95C** (`22.2V`, `510 g`, `138×44×40 mm`, XT60) |
+| **Power Monitoring** | **INA226** I2C + `1 mΩ` shunt (`BATT_MONITOR = 21`, `BATT_SHUNT = 0.001`) | **Analog ADC** (`BATT_MONITOR = 4`, `PC2` `VOLT_MULT = 11.0`, `PC1` `AMP_PERVLT = 100.0`) |
+| **Digital Video & Antenna** | RunCam WiFiLink 2 (OpenIPC, `USART1` MSP DisplayPort) | RunCam WiFiLink 2 + **FOXER Link OpenIPC HD Antenna** (`USART1` MSP DisplayPort) |
+| **PCB Protection** | Acrylic Conformal Coating (`LUXIANZI 三防漆`) | Acrylic Conformal Coating (`LUXIANZI 三防漆`) |
+
+---
+
+## 2. System Architecture Trees
+
+### 2.1 Drone 1 — 10-Inch Platform (`SAKR3` + `SAKR2.2`)
 
 ```text
 [Laptop / Ground Station (Mission Planner + Python MAVLink Outer Loop)]
@@ -27,45 +48,67 @@ Custom two-board **STM32F405RGT6** quadrotor platform (`47 × 47 mm` avionics st
  ├── Storage ──► microSD (4-bit SDIO, FATFS, BRD_SD_SLOWDOWN=2, per-flight .BIN rotation)
  └── Power   ◄── 8-pin GH1.25 (9V, 5V, 3.3V, INA226 I2C1 SDA/SCL)
        │
-       ▼  400 Hz Standard PWM (TIM3/TIM4/TIM1/TIM12, NODMA)
-[Bottom PCB: SAKR2.1 Power Regulator & Distribution Board]
- ├── Input   ◄── YUANH 3S 4200mAh 35C LiPo (XT60, LM5050MKX + IRF1404PBF ORing, 5A Fuse, INA226 + 1 mΩ Shunt)
+       ▼  400 Hz Standard PWM (MOT_PWM_TYPE=0, TIM3)
+[Bottom PCB: SAKR2.2 4-Layer Power Regulator & Distribution Board]
+ ├── Input   ◄── YUANH 3S 4200mAh 35C LiPo (XT60, 2× LM74700 + 2× IPT015N10N5 ORing, 5.0SMDJ26A, INA226 + 1 mΩ Shunt)
  └── Output  ──► 4× Hobbywing Skywalker 40A V2 ESCs ──► 4× DJI 2212 920KV + 1045 / 9450 Props
 ```
 
+### 2.2 Drone 2 — 7-Inch High-Power Platform (`SAKR3-1` + `60A AM32 4-in-1 ESC`)
+
+```text
+[Laptop / Ground Station (Mission Planner + Python MAVLink Outer Loop)]
+       │
+       ▼  MAVLink2 (ELRS 2.4G @ 460800 bps or USB OTG1)
+[Top PCB: SAKR3-1 Integrated Flight Controller (WeAct STM32F405RGT6 @ 168 MHz, Low-Profile 2.54mm Headers)]
+ ├── Power   ──► Onboard 2× LMR14030SDDAR (5V / 9V, 3.5A) + ME6211 (3.3V) + SMBJ36A TVS
+ ├── ADC     ──► PC2 (VBAT ÷ 11.0 via 100kΩ/10kΩ) + PC1 (CURR 10 mV/A via 1kΩ/100nF)
+ ├── Sensors ──► GY-91 / GY-MPU9250 (SPI1) + GPS (USART3 + I2C1 w/ 4.7kΩ pull-ups) + MTF-01P + SBC (UART4)
+ ├── Video   ──► RunCam WiFiLink 2 + FOXER Link OpenIPC Antenna (USART1 + 9V)
+ ├── Servos  ──► SERVO-1 (PB6/PB7) + SERVO-2 (PB14/PB15)
+ └── ESC Bus ──► Direct SH1.0-8P (ZX-SH1.0-8PWT): VBAT, GND, CURR, M1–M4 (DShot300 via TIM3 DMA1)
+       │
+       ▼  DShot300 + AM32 Passthrough (MOT_PWM_TYPE=5, SERVO_BLH_AUTO=1)
+[Bottom PCB: Yingyuan Tech 千重山 V2.3 60A/75A 4-in-1 AM32 ESC (30.5×30.5 mm, 14g)]
+ ├── Input   ◄── YDUAV 6S 3300mAh 95C LiPo (22.2V, 510g, XT60 + 1000µF solid cap)
+ └── Output  ──► 4× 2810-1300KV Motors (MR30) + 7040 Props on Mark4 7-Inch Carbon Frame
+```
+
 ---
-## 2. Repository Structure
+
+## 3. Repository Structure
 
 ```text
 SAKR3-MyCustomF405-UAV/
-├── readme.md                      # Platform overview & full engineering documentation
+├── readme.md                      # Dual-platform overview & full engineering documentation
 ├── RELEASE_NOTES_SAKR2.2.md       # SAKR2.1 failure diagnosis & SAKR2.2 4-layer PDB changelog
+├── SAKR3_1_Upgrade_Report.md      # SAKR3-1 integrated FC, 7-inch 6S fleet & dual-mode firmware report
 ├── sim/                           # ArduCopter SITL simulation & Python outer-loop controller
 ├── hwdef/
 │   └── MyCustomF405/
-│       ├── hwdef.dat              # ArduPilot ChibiOS board definition (DMA2-isolated, LED1)
+│       ├── hwdef.dat              # Unified ArduPilot ChibiOS board definition (PWM + DShot300 + INA226 + ADC)
 │       ├── hwdef-bl.dat           # Bootloader definition
 │       └── defaults.parm          # Default board parameters
 ├── hardware/
-│   ├── SAKR3/                     # Custom FC schematic & PCB (sakr3-fc-schematic.png, sakr3-fc-pcb.png)
-│   ├── SAKR Power regulator/      # Custom PDB schematic & PCB (SAKR Power regulator.png, SAKR Power regulator-pcb.png)
+│   ├── SAKR3/                     # 10-inch FC schematic & PCB (sakr3-fc-schematic.png, sakr3-fc-pcb.png)
+│   ├── SAKR3-1/                   # 7-inch integrated FC schematic, PCB & BOM (LMR14030 + ZX-SH1.0-8PWT)
+│   ├── SAKR Power regulator/      # SAKR2.2 4-layer PDB schematic & PCB
 │   ├── stm32-f405-WeAct/          # WeAct STM32F405RGT6 core board schematics & pinouts
 │   ├── GY91/                      # MPU-9250 + AK8963 + BMP280 datasheets & pinout diagram
-│   ├── ESC 40A V2/                # Hobbywing Skywalker 40A V2 specs & manual
-│   ├── battery/                   # YUANH 3S 4200mAh 35C LiPo specs
+│   ├── ESC 40A V2/                # Hobbywing Skywalker 40A V2 specs & manual (10-inch)
+│   ├── ESC AM32 60A/              # Yingyuan Tech 千重山 V2.3 60A AM32 manual & pinout (7-inch)
+│   ├── battery/                   # YUANH 3S 4200mAh (10-inch) & YDUAV 6S 3300mAh 95C (7-inch) specs
 │   └── dji-F450/                  # DJI F450 airframe user manual
 └── params/
-    └── sakr-7.param               # Verified flight controller parameter export (1,139 params)
----
-
-## 3. Two-Board Stacked Avionics (47 × 47 mm)
-
-- **Bottom Board (`SAKR2.1` Power Board):** Dual-battery ideal-diode ORing (`25V-IN1`/`25V-IN2` via **XT60**), 2× **LM5050MKX** + 2× **IRF1404PBF**, **2920L500/30GR** 5A fuse, **INA226** I2C voltage/current monitor with external **1 mΩ 3W shunt** (`BATT_MONITOR = 21`, `BATT_SHUNT = 0.001`), and regulated `9V` / `5V` / `3.3V` rails.
-- **Top Board (`SAKR3` Flight Controller):** **WeAct STM32F405RGT6** running **ArduCopter V4.8.0-dev** (`MyCustomF405` target with `TIM3`/`TIM4`/`TIM1`/`TIM12` PWM mapping to avoid ChibiOS `TIM2` systick conflict, `AHRS_ORIENTATION = 0`), with dedicated headers for `WiFiLink 2`, `GPS`, `MTF-01P`, `ELRS`, `PWM/SERVO 1–9`, `I2C1`, `SPI1`, `SDIO`, and `USB OTG1`.
+    ├── sakr-7.param               # Verified 10-inch flight controller parameter export (1,139 params)
+    └── sakr3-1-7inch.param        # 7-inch 6S / DShot300 / Analog ADC parameter profile
+```
 
 ---
 
 ## 4. Airframe, Sensors & Propulsion Specs (Simulation & Real Aircraft)
+
+### 4.1 Drone 1 — 10-Inch Platform (`SAKR3` + `SAKR2.2`)
 
 | Subsystem | Specification | Status / Notes |
 | :--- | :--- | :--- |
@@ -82,55 +125,88 @@ SAKR3-MyCustomF405-UAV/
 | **RC & Wireless Telemetry** | **RadioMaster Pocket ELRS** + **RATE ELRS 2.4G Nano** (v3.5.1) | `USART6` (`SERIAL5`), [ExpressLRS MAVLink](https://www.expresslrs.org/software/mavlink/) @ 460800 bps, 100 mW |
 | **Digital Video & OSD** | **RunCam WiFiLink 2** (OpenIPC) | `USART1` (`SERIAL1`), [MSP DisplayPort OSD](https://ardupilot.org/copter/docs/common-msp-osd-overview-4.2.html) @ 115200 bps |
 
+### 4.2 Drone 2 — 7-Inch High-Power Platform (`SAKR3-1` + `60A AM32`)
+
+| Subsystem | Specification | Status / Notes |
+| :--- | :--- | :--- |
+| **Airframe & Layout** | **Mark4 7-Inch Carbon Fiber** (`QUAD/X`) | `FRAME_CLASS = 1`, `FRAME_TYPE = 1`, `30.5×30.5 mm` stack |
+| **Flight Controller** | **`SAKR3-1` V1.0** (WeAct STM32F405RGT6 on low-profile 2.54 mm sockets) | Integrated `LMR14030` 5V/9V + `ME6211` 3.3V + `SMBJ36A` TVS + ADC |
+| **Motors & Propellers** | 4× **2810-1300KV** (SunnySky OEM, `3–6S`, `19×19 mm`, MR30) + **7040** props | Up to **`2.5 kg` thrust/motor** (~`10 kg` theoretical max thrust) |
+| **4-in-1 ESC** | **Yingyuan Tech 千重山 V2.3 60A/75A** (`AT32F421G8U7`, `FD6288Q`, `24× 5C430L`) | **AM32 v2.17** (`48 kHz`), `DShot300`, `14 g`, `10 mV/A` current sensor |
+| **Battery** | **YDUAV 6S 3300 mAh 95C** LiPo (`22.2V`, `510 g`) | `138 × 44 × 40 mm`, XT60 (`6S`: 25.2V full / 21.0V low / 19.8V crit) |
+| **Digital Video Link** | **RunCam WiFiLink 2** + **FOXER Link OpenIPC HD Antenna** | `USART1` (`SERIAL1`), powered from onboard `9V` `LMR14030` rail |
+
 ---
 
 ## 5. Serial Port Mapping & Motor Layout
 
 ### 5.1 Serial Ports (`SERIAL_ORDER OTG1 USART1 USART2 USART3 UART4 USART6`)
 
-| Logical Port | Physical UART | Pins (TX / RX) | Peripheral | Protocol | Baud | MAVLink Instance |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`SERIAL0`** | `OTG1` (USB) | `PA12` / `PA11` | Mission Planner / Bench GCS | `2` (MAVLink2) | `115` (USB) | `MAV1` |
-| **`SERIAL1`** | `USART1` | `PA9` / `PA10` | RunCam WiFiLink 2 (OpenIPC OSD) | `42` (MSP DisplayPort) | `115` (115200) | — |
-| **`SERIAL2`** | `USART2` | `PA2` / `PA3` | Spare / Unused | `-1` (Disabled) | — | — |
-| **`SERIAL3`** | `USART3` | `PB10` / `PB11` | u-blox NEO-7M GPS | `5` (GPS) | `115` (auto up to 230400) | — |
-| **`SERIAL4`** | `UART4` | `PA0` / `PA1` | MicoAir MTF-01P (Flow + LiDAR) | `1` (MAVLink1) | `115` (115200) | `MAV2` |
-| **`SERIAL5`** | `USART6` | `PC6` / `PC7` | RATE ELRS 2.4G (RC + Telemetry) | `2` (MAVLink2) | `460` (460800) | `MAV3` |
+| Logical Port | Physical UART | Pins (TX / RX) | Drone 1 (`SAKR3`) Role | Drone 2 (`SAKR3-1`) Role | Protocol / Baud |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`SERIAL0`** | `OTG1` (USB) | `PA12` / `PA11` | Mission Planner / Bench GCS | Mission Planner / AM32 Passthrough | `2` (MAVLink2) / USB |
+| **`SERIAL1`** | `USART1` | `PA9` / `PA10` | RunCam WiFiLink 2 (OSD) | RunCam WiFiLink 2 + FOXER Antenna | `42` (MSP DisplayPort) / `115200` |
+| **`SERIAL2`** | `USART2` | `PA2` / `PA3` | Spare (`-1`) | `ELRS-Telemetry` header (or Spare) | `2` (MAVLink2 @ `460800`) if used |
+| **`SERIAL3`** | `USART3` | `PB10` / `PB11` | u-blox NEO-7M GPS | GPS (`USART3` + `I2C1`) | `5` (GPS) / `115200–230400` |
+| **`SERIAL4`** | `UART4` | `PA0` / `PA1` | MicoAir MTF-01P (Flow + LiDAR) | SBC Companion / MTF-01P | `1` (MAVLink1) / `115200` |
+| **`SERIAL5`** | `USART6` | `PC6` / `PC7` | RATE ELRS 2.4G (RC + Telem) | `MTF-01P` header (`TX5/RX5`) or ELRS | `2` (MAVLink2 @ `460800`) or `1` |
 
 ### 5.2 Motor Order & Spin Direction (`QUAD/X`, `FRAME_CLASS = 1`, `FRAME_TYPE = 1`)
 
-Verified via Mission Planner `Motor Test` (`A → B → C → D`) per [ArduPilot Connect ESCs and Motors](https://ardupilot.org/copter/docs/connect-escs-and-motors.html):
+Verified via Mission Planner `Motor Test` (`A → B → C → D`) per [ArduPilot Connect ESCs and Motors](https://ardupilot.org/copter/docs/connect-escs-and-motors.html), and mapped 1-to-1 to the `SH1.0-8P` 4-in-1 ESC connector on `SAKR3-1`:
 
-| Motor | PWM Output & Pin | Position (Top View, Nose Forward) | Rotation | 2212 Nut Color | Motor Test |
-| :--- | :--- | :--- | :---: | :---: | :---: |
-| **Motor 1** | `PWM 1` (`PB0`, `TIM3_CH3`) | Front Right | **CCW** | Silver | **A** |
-| **Motor 2** | `PWM 2` (`PB1`, `TIM3_CH4`) | Rear Left | **CCW** | Silver | **C** |
-| **Motor 3** | `PWM 3` (`PA6`, `TIM3_CH1`) | Front Left | **CW** | Black | **D** |
-| **Motor 4** | `PWM 4` (`PA7`, `TIM3_CH2`) | Rear Right | **CW** | Black | **B** |
+| Motor | PWM Output & Pin | `SH1.0-8P` Pin (`SAKR3-1`) | Position (Top View, Nose Forward) | Rotation | Motor Test |
+| :--- | :--- | :---: | :--- | :---: | :---: |
+| **Motor 1** | `PWM 1` (`PB0`, `TIM3_CH3`) | Pin 5 (`M1`) | Front Right | **CCW** | **A** |
+| **Motor 2** | `PWM 2` (`PB1`, `TIM3_CH4`) | Pin 6 (`M2`) | Rear Left | **CCW** | **C** |
+| **Motor 3** | `PWM 3` (`PA6`, `TIM3_CH1`) | Pin 7 (`M3`) | Front Left | **CW** | **D** |
+| **Motor 4** | `PWM 4` (`PA7`, `TIM3_CH2`) | Pin 8 (`M4`) | Rear Right | **CW** | **B** |
 
 ---
 
-## 6. Custom Target (`hwdef.dat`) & Firmware Modifications
+## 6. Unified Dual-Platform Firmware (`hwdef.dat` & C++ Modifications)
 
-### 6.1 Key Updates in `hwdef/MyCustomF405/hwdef.dat`
+### 6.1 Key Updates in `hwdef/MyCustomF405/hwdef.dat` (Supports Both 10-Inch & 7-Inch)
 
-1. **Zero-Contention STM32F405 DMA2 Allocation:** Added `NODMA` to `PWM(1)–PWM(9)` (`TIM3`, `TIM4`, `TIM12`, `TIM1` buzzer) and assigned non-shared DMA priorities so `SPI1` (IMU), `USART6` (ELRS @ 460800), `SDIO` (microSD), `USART1` (OSD), and `ADC1` never stall each other:
+1. **Dual-Mode Motor Outputs (`PWM` + `DShot300` without DMA2 Contention):**
+   Removed `NODMA` from `PWM(1)–PWM(4)` (`TIM3`, which uses **DMA1 Stream 2**, completely isolated from **DMA2** used by `SPI1`, `USART6`, `SDIO`, and `ADC1`), while retaining `NODMA` on `PWM(5)–PWM(9)` (servos and buzzer). This enables **hardware `DShot300` + AM32 Passthrough** on Drone 2 while remaining 100% compatible with Standard PWM (`MOT_PWM_TYPE = 0`) on Drone 1:
+   ```text
+   PB0  TIM3_CH3  TIM3  PWM(1)  GPIO(50)
+   PB1  TIM3_CH4  TIM3  PWM(2)  GPIO(51)
+   PA6  TIM3_CH1  TIM3  PWM(3)  GPIO(52)
+   PA7  TIM3_CH2  TIM3  PWM(4)  GPIO(53)
+
+   PB6  TIM4_CH1  TIM4  PWM(5)  GPIO(54) NODMA  # Servo 1
+   PB7  TIM4_CH2  TIM4  PWM(6)  GPIO(55) NODMA  # Servo 2
+   PB14 TIM12_CH1 TIM12 PWM(7)  GPIO(56) NODMA  # Servo 3
+   PB15 TIM12_CH2 TIM12 PWM(8)  GPIO(57) NODMA  # Servo 4
+   ```
    ```text
    DMA_PRIORITY SPI1* USART6* SDIO* USART1* UART4* USART3*
    DMA_NOSHARE SPI1_TX SPI1_RX USART6_TX USART6_RX SDIO ADC1
    ```
-2. **Onboard Status LED Fix (`PB2`, GPIO 58):** Updated to ArduPilot 4.8 single-LED macros (`HAL_GPIO_LED_OFF` is implicitly `!HAL_GPIO_LED_ON`):
+2. **Dual Battery Monitoring (`INA226` I2C + `SAKR3-1` Analog ADC):**
+   Both `AP_BATTERY_INA2XX_ENABLED 1` (for Drone 1 `SAKR2.2`) and calibrated analog ADC defaults (for Drone 2 `SAKR3-1` `PC2`/`PC1`) are compiled into the same firmware image:
+   ```text
+   PC1  BATT_CURRENT_SENS ADC1 SCALE(1)
+   PC2  BATT_VOLTAGE_SENS ADC1 SCALE(1)
+   define HAL_BATT_VOLT_PIN 12
+   define HAL_BATT_CURR_PIN 11
+   define HAL_BATT_VOLT_SCALE 11.0
+   define HAL_BATT_CURR_SCALE 100.0
+   ```
+3. **Onboard Status LED Fix (`PB2`, GPIO 58):**
    ```text
    define AP_NOTIFY_GPIO_LED_1_ENABLED 1
    PB2 LED OUTPUT LOW GPIO(58)
    define AP_NOTIFY_GPIO_LED_1_PIN 58
    define HAL_GPIO_LED_ON 1
    ```
-3. **Explicit Sensor & Target Macros:** Enabled `AP_OPTICALFLOW_MAV_ENABLED 1`, `AP_RANGEFINDER_MAVLINK_ENABLED 1`, `AP_FRSKY_TELEM_ENABLED 1` (required by `AP_CRSF_Telem`), and `define SAKR_ELRS_SERIAL_IDX 5`.
+4. **Explicit Sensor & Target Macros:** Enabled `AP_OPTICALFLOW_MAV_ENABLED 1`, `AP_RANGEFINDER_MAVLINK_ENABLED 1`, `AP_FRSKY_TELEM_ENABLED 1`, and `define SAKR_ELRS_SERIAL_IDX 5`.
 
 ### 6.2 Custom C++ Patch: `SE` Telemetry Toggle (`AUX_FUNC::USER_FUNC1 = 47`)
 
-Because `STM32F405RGT6` (1 MB Flash) disables Lua scripting (`AP_SCRIPTING_ENABLED 0`), a target-isolated C++ patch (`#ifdef SAKR_ELRS_SERIAL_IDX`) mutes outgoing MAVLink TX telemetry on `SERIAL5` (ELRS) when the `SE` switch (`CH9`) is `HIGH` (`2000`), while keeping incoming `RC_CHANNELS_OVERRIDE` manual flight control 100% active. No flight dynamics, EKF3, or control loops were modified.
+Target-isolated C++ patch (`#ifdef SAKR_ELRS_SERIAL_IDX`) that mutes outgoing MAVLink TX telemetry on the ELRS UART when `SE` (`CH9`) is `HIGH` (`2000`), while keeping incoming `RC_CHANNELS_OVERRIDE` manual flight control 100% active.
 
 - **`libraries/GCS_MAVLink/GCS.h`** (inside `class GCS`, ~line 1408):
 ```cpp
@@ -172,11 +248,28 @@ void GCS_MAVLINK::update_send()
 
 ---
 
-## 7. Flight Controller Parameters (`params/sakr-7.param`)
+## 7. Flight Controller Parameter Profiles (10-Inch vs. 7-Inch)
 
-### 7.1 MAVLink Stream Priorities & Isolation
+### 7.1 Platform-Specific Parameter Overrides
 
-Configured per [ArduPilot MAVLink Configuration](https://ardupilot.org/copter/docs/common-mavlink-configuration.html) to eliminate USB parameter-download stalls:
+| Parameter | Drone 1: 10-Inch (`SAKR3` + `SAKR2.2`, 3S) | Drone 2: 7-Inch (`SAKR3-1` + `AM32 60A`, 6S) | Purpose |
+| :--- | :---: | :---: | :--- |
+| `MOT_PWM_TYPE` | `0` (Normal PWM) | **`5` (`DShot300`)** | ESC output protocol |
+| `SERVO_BLH_AUTO` | `0` | **`1`** | Enables AM32 Passthrough over USB |
+| `SERVO_BLH_MASK` | `0` | **`15`** (Bits 0–3: M1–M4) | Applies DShot/Passthrough to M1–M4 |
+| `BATT_MONITOR` | `21` (`INA226` I2C) | **`4` (Analog V + I)** | Power sensor backend |
+| `BATT_VOLT_PIN` / `CURR_PIN` | N/A (I2C) | **`12` (`PC2`) / `11` (`PC1`)** | Onboard `SAKR3-1` ADC inputs |
+| `BATT_VOLT_MULT` | N/A | **`11.0`** (`100kΩ / 10kΩ`) | Voltage divider scale |
+| `BATT_AMP_PERVLT` | `BATT_SHUNT = 0.001` | **`100.0`** (`10 mV/A`) | AM32 ESC current sensor scale |
+| `BATT_CAPACITY` | `4200` mAh | **`3300` mAh** | Pack capacity |
+| `BATT_ARM_VOLT` | `11.1` V (3S) | **`22.2` V** (6S) | Minimum arming voltage |
+| `BATT_LOW_VOLT` | `10.5` V (3S) | **`21.0` V** (6S, 3.5V/cell) | Low-battery failsafe |
+| `BATT_CRT_VOLT` | `9.9` V (3S) | **`19.8` V** (6S, 3.3V/cell) | Critical failsafe |
+| `MOT_BAT_VOLT_MAX` / `MIN` | `12.6` / `9.9` V | **`25.2` / `19.8` V** | Thrust linearization for 3S vs. 6S |
+
+> **Pre-Flight AM32 Requirement (Drone 2):** Connect via ArduPilot Passthrough (`https://esc-configurator.com` or `https://am32.ca/configurator`) and update AM32 `Motor KV` from the default `2220` to **`1300`** (`Motor Poles = 14`) to match the `2810-1300KV` motors.
+
+### 7.2 Shared MAVLink, EKF3 & Logging Configuration
 
 | Channel | Port | Role | `OPTIONS` | `PARAMS` | `EXT_STAT` | `EXTRA1` | `EXTRA2` | `EXTRA3` | `POSITION` | `RAW_SENS` | `RC_CHAN` |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -184,19 +277,11 @@ Configured per [ArduPilot MAVLink Configuration](https://ardupilot.org/copter/do
 | **`MAV2`** | `SERIAL4` (MTF-01P) | Priority 3: Sensor RX Only | `6` (Isolated + Locked) | `0` | `0` | `0` | `0` | `0` | `0` | `0` | `0` |
 | **`MAV3`** | `SERIAL5` (ELRS) | Priority 2: Lean RF Link | `4` (Locked rates) | `10` | `2` | `4` | `2` | `1` | `2` | `0` | `1` |
 
-### 7.2 EKF3 3-Way Sensor Fusion (`RC6_OPTION = 90`, `EK3_SRC_OPTIONS = 0`)
-
-| Source Set | `SB` (`CH6`) PWM | Flight Environment | `POSXY` | `POSZ` | `VELXY` | `VELZ` | `YAW` |
-| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Set 1** | `1000` (LOW) | Outdoor GPS + Baro | `3` (GPS) | `1` (Baro) | `3` (GPS) | `3` (GPS) | `1` (Compass) |
-| **Set 2** | `1500` (MID) | Hybrid GPS + Flow + LiDAR | `3` (GPS) | `2` (RangeFinder) | `5` (OpticalFlow) | `3` (GPS) | `1` (Compass) |
-| **Set 3** | `2000` (HIGH) | Indoor GPS-Free Flow + LiDAR | `0` (None) | `2` (RangeFinder) | `5` (OpticalFlow) | `0` (None) | `1` (Compass) |
-
-### 7.3 Core Tuning, Power & Logging Summary
-
-- **Filters & PIDs:** `SCHED_LOOP_RATE = 400`, `INS_FAST_SAMPLE = 1`, `INS_GYRO_FILTER = 42`, `INS_ACCEL_FILTER = 10`, `ATC_RAT_RLL/PIT_P = 0.135`, `I = 0.135`, `D = 0.0036`, `ATC_RAT_YAW_P = 0.18`, `I = 0.018`.
-- **Battery (INA226):** `BATT_MONITOR = 21`, `BATT_SHUNT = 0.001`, `BATT_MAX_AMPS = 160`, `BATT_CAPACITY = 4200`, `BATT_CRT_VOLT = 9.9` *(raise `BATT_ARM_VOLT` to `11.1` and `BATT_LOW_VOLT` to `10.5` for flight)*.
-- **DataFlash microSD Logging:** `BRD_SD_SLOWDOWN = 2`, `LOG_BITMASK = 802559`, `LOG_FILE_BUFSIZE = 16`, `LOG_FILE_DSRMROT = 1` (new `.BIN` file per disarm), `INS_LOG_BAT_MASK = 1` (vibration/FFT capture); set `LOG_DISARMED = 1` before SITL calibration flights.
+- **EKF3 3-Way Sensor Fusion (`RC6_OPTION = 90`, `EK3_SRC_OPTIONS = 0`):**
+  - **Set 1 (`SB = 1000`):** Outdoor GPS + Baro (`POSXY=3, POSZ=1, VELXY=3, VELZ=3, YAW=1`).
+  - **Set 2 (`SB = 1500`):** Hybrid GPS + Flow + LiDAR (`POSXY=3, POSZ=2, VELXY=5, VELZ=3, YAW=1`).
+  - **Set 3 (`SB = 2000`):** Indoor GPS-Free Flow + LiDAR (`POSXY=0, POSZ=2, VELXY=5, VELZ=0, YAW=0` indoors to avoid rebar compass variance).
+- **Filters, PIDs & Logging:** `SCHED_LOOP_RATE = 400`, `INS_FAST_SAMPLE = 1`, `INS_GYRO_FILTER = 42`, `INS_ACCEL_FILTER = 10`, `BRD_SD_SLOWDOWN = 2`, `LOG_BITMASK = 802559`, `LOG_FILE_DSRMROT = 1`, `INS_LOG_BAT_MASK = 1`.
 
 ---
 
@@ -222,29 +307,37 @@ The external Python controller (`sim/`) connects via `pymavlink`, `MAVSDK`, or `
 - **State Feedback:** `LOCAL_POSITION_NED`, `ATTITUDE`, `ATTITUDE_QUATERNION`, `GLOBAL_POSITION_INT`, `DISTANCE_SENSOR`, `OPTICAL_FLOW`
 - **Control Commands:** `SET_POSITION_TARGET_LOCAL_NED` or `SET_ATTITUDE_TARGET`
 - **Indoor SITL Parity:** Switching `SB` to `2000` selects `EKF Source Set 3` (`EK3_SRC3_POSZ = 2` RangeFinder + `EK3_SRC3_VELXY = 5` Optical Flow), matching the indoor simulation configuration over a flat floor.
----
-## 10. Hardware Documentation & `SAKR2.2` 4-Layer PDB Upgrade
 
-### 10.1 `SAKR2.1` Failure Diagnosis & `SAKR2.2` Redesign
+---
+
+## 10. Hardware Evolution & Documentation (`SAKR2.2` & `SAKR3-1`)
+
+### 10.1 `SAKR2.1` → `SAKR2.2` 4-Layer PDB Upgrade (Drone 1 — 10-Inch)
 - **Root Cause (`SAKR2.1`):** During an indoor lift test (`25–30 A` draw), the thin `~1 mm` (`1 oz`) copper trace between `XT60+` (`battery-1`) and the `IRF1404` / `LM5050` ideal-diode stage overheated and opened, while `R001` shunt, `INA226`, and the `3V/5V/9V` regulators remained intact.
 - **`SAKR2.2` 4-Layer Architecture (`1 oz` outer / `0.5 oz` inner):**
-  - Full copper pours (`Top` + `Inner2` for high-current power, `Inner1` + `Bottom` for `GND`) stitched with `65+` vias (`1.0/0.5 mm`).
-  - Exposed `Top Solder Mask` (`Fill Region`) openings over main power buses for solder/copper-wire reinforcement.
-  - Upgraded ideal-diode stage: `2× LM74700QDBVRQ1` (`SOT-23-6`) + `2× IPT015N10N5` (`100 V`, `1.5 mΩ`, `~2.4 W @ 40 A` vs `~6.4 W` previously, reverse polarity protection down to `-65 V`).
-  - Transient & rail protection: unidirectional `5.0SMDJ26A` (`5000 W`) TVS diode (`6S` safe) + `2920L500/33GR` (`33 V / 5 A` PTC resettable fuse) isolating the `3V/5V/9V` regulator branch.
-  - Pre-fab verification in EasyEDA Pro & JLCPCB: fixed `LM74700QDBVRQ1` pinout (`VCAP` via `100 nF 50 V` to `25V-IN`, `EN` & `ANODE` to `25V-IN`, `CATHODE` to `OUT`), closed `U4 Pin 3`–`U1` (`INA226`) airwire, and exported `InnerLayer1.G1` / `InnerLayer2.G2` in Gerbers.
+  - Full copper pours (`Top` + `Inner2` for high-current power, `Inner1` + `Bottom` for `GND`) stitched with `65+` vias (`1.0/0.5 mm`) and exposed `Top Solder Mask` (`Fill Region`) strips for solder reinforcement.
+  - Upgraded ideal-diode stage: `2× LM74700QDBVRQ1` (`SOT-23-6`) + `2× IPT015N10N5` (`100 V`, `1.5 mΩ`, `~2.4 W @ 40 A`, `-65 V` reverse polarity protection).
+  - Protection & sensing: `5.0SMDJ26A` (`5000 W` unidirectional TVS), `2920L500/33GR` (`33 V / 5 A` PTC fuse on regulator branch), `INA226AIDGSR` + `R001` (`2512 3W ±1%`), and `4.7kΩ` I2C pull-up resistors (`R1/R3`) added to `SDA`/`SCL`.
 
-### 10.2 Custom PCB Schematics & Layouts (`V1.0`)
+### 10.2 `SAKR3-1` Integrated Flight Controller (Drone 2 — 7-Inch)
+- **All-in-One Power & Stack Integration:** Integrates `2× LMR14030SDDAR` (`5V` via `10µH` + `68kΩ/12kΩ`, `9V` via `15µH` + `110kΩ/10kΩ`, `SS56` Schottky diodes), `ME6211C33M5G-N` (`3.3V` LDO), `SMBJ36A` TVS on `VBAT`, and low-profile `2.54 mm` female headers for the WeAct STM32F405 core board.
+- **Plug-and-Play 4-in-1 ESC Interface:** Standard `ZX-SH1.0-8PWT` (`SH1.0-8P`) connector wired 1-to-1 with the Yingyuan Tech `60A AM32` 4-in-1 ESC, feeding onboard `PC2` (`100kΩ/10kΩ` voltage divider) and `PC1` (`1kΩ/100nF` current sense) ADC inputs.
+- **I2C Pull-Ups & Clean Peripherals:** Dedicated `SERVO-1` (`PB6/PB7`) and `SERVO-2` (`PB14/PB15`) headers, onboard `4.7kΩ` I2C pull-ups (`R14/R15`), and acrylic conformal coating (`LUXIANZI 三防漆`).
+
+### 10.3 Custom PCB Schematics & Layouts
 
 - **SAKR3 Flight Controller (`V1.0`) — Schematic & PCB:**
-  ![SAKR3 FC Schematic](hardware/SAKR3/sakr3-fc-schematic.png)
-  ![SAKR3 FC PCB](hardware/SAKR3/sakr3-fc-pcb.png)
+  
+  
 
-- **SAKR Power Regulator (`V1.0`) — Schematic & PCB:**
-  ![SAKR Power Regulator Schematic](hardware/SAKR%20Power%20regulator/SAKR%20Power%20regulator.png)
-  ![SAKR Power Regulator PCB](hardware/SAKR%20Power%20regulator/SAKR%20Power%20regulator-pcb.png)
+- **SAKR3-1 Integrated Flight Controller (`V1.0`, 7-Inch):**
+  
 
-### 10.3 Component Datasheets & Reference Hardware (`hardware/`)
-- **IMU & Barometer (`GY-91`):** [GY-91 Pinout](hardware/GY91/GY91.png) | [MPU-9250 Datasheet](hardware/GY91/MPU-9250-Datasheet.pdf) | [AK8963 Datasheet](hardware/GY91/ak8963c-datasheet.pdf) | [BMP280 Datasheet](hardware/GY91/BST-BMP280-DS001-18.pdf)
-- **MCU Core Board:** [WeAct STM32F405RGT6 CoreBoard V11](hardware/stm32-f405-WeAct/)
-- **Propulsion & Power:** [Hobbywing Skywalker 40A V2](hardware/ESC%2040A%20V2/ESC%2040A%20V2%20.png) | [YUANH 3S 4200mAh 35C Battery](hardware/battery/battery%20.png) | [DJI F450 Manual](hardware/dji-F450/F450_User_Manual_v2.2_en%20(1).pdf)
+- **SAKR Power Regulator (`SAKR2.2`, 10-Inch) — Schematic & PCB:**
+  
+  
+
+### 10.4 Component Datasheets & Reference Hardware (`hardware/`)
+- **IMU & Barometer (`GY-91`):** [GY-91 Pinout](https://www.google.com/search?q=hardware%2FGY91%2FGY91.png) | [MPU-9250 Datasheet](https://www.google.com/search?q=hardware%2FGY91%2FMPU-9250-Datasheet.pdf) | [AK8963 Datasheet](https://www.google.com/search?q=hardware%2FGY91%2Fak8963c-datasheet.pdf) | [BMP280 Datasheet](https://www.google.com/search?q=hardware%2FGY91%2FBST-BMP280-DS001-18.pdf)
+- **MCU Core Board:** [WeAct STM32F405RGT6 CoreBoard V11](https://www.google.com/search?q=hardware%2Fstm32-f405-WeAct%2F)
+- **Propulsion & Power:** [Hobbywing Skywalker 40A V2](https://www.google.com/search?q=hardware%2FESC%252040A%2520V2%2FESC%252040A%2520V2%2520.png) | [Yingyuan Tech 60A AM32 Manual](https://www.google.com/search?q=hardware%2FESC%2520AM32%252060A%2F) | [YUANH 3S 4200mAh 35C Battery](https://www.google.com/search?q=hardware%2Fbattery%2Fbattery%2520.png) | [DJI F450 Manual](https://www.google.com/search?q=hardware%2Fdji-F450%2FF450_User_Manual_v2.2_en%2520%281%29.pdf)
